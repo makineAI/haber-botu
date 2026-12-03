@@ -23,4 +23,4 @@ jobs:
       - name: Botu Calistir
         env:
           BASEROW_TOKEN: ${{ secrets.BASEROW_TOKEN }}
-        run: python scraper_istihbarat.py
+        run: python bot.py
