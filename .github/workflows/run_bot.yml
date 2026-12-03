@@ -1,11 +1,14 @@
-name: Haber Botu Testi
+name: MAI Sektorel Haber Botu
 
 on:
-  workflow_dispatch: # Test için şimdilik sadece manuel çalışacak.
+  workflow_dispatch: # İstediğin an manuel başlatmak için
+  schedule:
+    - cron: '0 8,14 * * *' # Her gün Türkiye saatiyle 11:00 ve 17:00'de çalışır
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60 # İlk 2026 arşiv taraması için geniş süre sınırı
     steps:
       - name: Depoyu Kopyala
         uses: actions/checkout@v4
