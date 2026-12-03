@@ -64,6 +64,98 @@ def format_date(date_str):
         return now.strftime("%Y-%m-%d")
 
 # ==========================================
+# KREDİSİZ AKILLI SEKTÖREL ÖZET MOTORU (PYTHON)
+# ==========================================
+def akilli_sektorel_ozet_olustur(baslik, tam_metin, portal):
+    if not tam_metin or len(tam_metin.strip()) < 40:
+        return f"• {baslik}\n\nKaynak: {portal} üzerinden derlenen sektörel gelişme."
+
+    # Cümlelere böl ve temizle
+    temiz_metin = re.sub(r"\s+", " ", tam_metin).strip()
+    ham_cumleler = re.split(r"(?<=[.!?])\s+", temiz_metin)
+
+    cop_ifadeler = [
+        "devamını oku", "tıklayınız", "abone ol", "paylaş", "etiketler",
+        "ilgili haberler", "bizi takip edin", "kaynak:", "fotoğraf:",
+    ]
+
+    cumleler = []
+    for c in ham_cumleler:
+        c_clean = c.strip()
+        if len(c_clean) < 35 or len(c_clean) > 380:
+            continue
+        if any(cop in c_clean.lower() for cop in cop_ifadeler):
+            continue
+        cumleler.append(c_clean)
+
+    if not cumleler:
+        kisa = temiz_metin[:320].rsplit(" ", 1)[0] + "..."
+        return f"• {kisa}\n\nMAI Sektör Notu: {portal} kaynaklı sektörel bülten özeti."
+
+    # Sektörel & Finansal Anahtar Kelime Puanlaması
+    anahtar_kelimeler = {
+        "forklift": 4, "ekskavatör": 4, "vinç": 4, "loder": 4, "yükleyici": 4,
+        "istif": 4, "transpalet": 4, "reach truck": 4, "platform": 3, "dozer": 4,
+        "beko": 3, "telehandler": 4, "maden": 3, "şantiye": 3, "lojistik": 3,
+        "depo": 3, "filo": 3, "teslimat": 4, "ihale": 4, "yatırım": 4,
+        "üretim": 3, "ihracat": 3, "ithalat": 3, "pazar": 3, "büyüme": 3,
+        "elektrikli": 3, "lityum": 3, "ton": 3, "adet": 3, "milyon": 4,
+        "milyar": 4, "leasing": 4, "kredi": 3, "faiz": 3, "vergi": 3,
+        "gümrük": 3, "2026": 3, "2027": 4, "kapasite": 3, "teknoloji": 2,
+    }
+
+    puanli_cumleler = []
+    for idx, cumle in enumerate(cumleler):
+        puan = 0
+        cumle_lower = cumle.lower()
+
+        # Giriş cümleleri haberin omurgasını taşır
+        if idx == 0:
+            puan += 6
+        elif idx == 1:
+            puan += 3
+
+        # Sektörel terim puanı
+        for kelime, agirlik in anahtar_kelimeler.items():
+            if kelime in cumle_lower:
+                puan += agirlik
+
+        # Sayısal veri (tonaj, adet, tutar, yüzde) içeren cümlelere ek puan
+        if re.search(r"\b\d+([.,]\d+)?\s*(%|ton|adet|milyon|milyar|kw|hp|tl|dolar|euro)\b", cumle_lower):
+            puan += 5
+
+        puanli_cumleler.append((puan, idx, cumle))
+
+    # En yüksek puanlı ilk 3-4 cümleyi seç ve metindeki orijinal sırasına diz
+    secilenler = sorted(puanli_cumleler, key=lambda x: x[0], reverse=True)[:4]
+    secilenler = sorted(secilenler, key=lambda x: x[1])
+
+    maddeler = []
+    for _, _, cumle in secilenler:
+        # Önemli rakam ve birimleri kalınlaştır
+        vurgulu = re.sub(
+            r"(\b\d+(?:[.,]\d+)?\s*(?:%|ton|adet|milyon|milyar|kW|HP|TL|Dolar|Euro|USD|EUR)\b)",
+            r"**\1**",
+            cumle,
+            flags=re.IGNORECASE,
+        )
+        maddeler.append(f"• {vurgulu}")
+
+    # Otomatik Sektör Odak Etiketi
+    metin_tumu = (baslik + " " + tam_metin).lower()
+    odaklar = []
+    if any(k in metin_tumu for k in ["forklift", "istif", "transpalet", "depo", "lojistik", "reach truck"]):
+        odaklar.append("İstif & Depo Lojistiği")
+    if any(k in metin_tumu for k in ["ekskavatör", "loder", "şantiye", "inşaat", "dozer", "maden", "vinç"]):
+        odaklar.append("İş Makineleri & Saha Operasyonları")
+    if any(k in metin_tumu for k in ["yatırım", "ihracat", "leasing", "finans", "ihale", "pazar", "milyon", "milyar"]):
+        odaklar.append("Yatırım, İhale & Pazar Dinamikleri")
+
+    odak_metni = " | ".join(odaklar) if odaklar else "Genel Sektörel Gelişme"
+    ozet_cikti = "\n".join(maddeler) + f"\n\n📌 Odak Alanı: {odak_metni} ({portal})"
+    return ozet_cikti
+
+# ==========================================
 # MÜKERRER KAYIT KONTROLÜ (MEVCUT URL'LER)
 # ==========================================
 def get_existing_urls():
@@ -126,9 +218,10 @@ def upload_image_to_baserow(img_url):
 
 def clean_html(soup):
     garbage = [
-        ".share", ".twit", "script", "style", ".pk-share-buttons-wrap",
-        "#comments", ".cs-entry__subscribe", "#related-articles",
-        ".td-post-sharing", ".tdb_single_tags", ".tdb_single_comments", "#newsletter",
+        ".share", ".twit", "script", "style", "noscript", "iframe",
+        ".pk-share-buttons-wrap", "#comments", ".cs-entry__subscribe",
+        "#related-articles", ".td-post-sharing", ".tdb_single_tags",
+        ".tdb_single_comments", "#newsletter", ".sharedaddy", ".jp-relatedposts",
     ]
     for sel in garbage:
         for tag in soup.select(sel):
@@ -145,14 +238,28 @@ def extract_clean_text(html_content, container_selector, is_santiye=False):
         )
     if not content:
         return ""
+
     if is_santiye:
         hr_tag = content.find("hr")
         if hr_tag:
             for sibling in hr_tag.find_next_siblings():
                 sibling.decompose()
             hr_tag.decompose()
-    paragraphs = [p.get_text(strip=True) for p in content.find_all("p") if p.get_text(strip=True)]
-    return "\n\n".join(paragraphs) if paragraphs else content.get_text(separator="\n", strip=True)
+
+    # Paragraf, ara başlık ve liste elemanlarının tamamını sırayla topla
+    blocks = []
+    seen = set()
+    for tag in content.find_all(["p", "h2", "h3", "h4", "li"]):
+        txt = tag.get_text(" ", strip=True)
+        txt = re.sub(r"\s+", " ", txt).strip()
+        if txt and len(txt) > 2 and txt not in seen:
+            seen.add(txt)
+            blocks.append(txt)
+
+    if blocks:
+        return "\n\n".join(blocks)
+
+    return content.get_text(separator="\n\n", strip=True)
 
 def safe_create(fields, existing_urls):
     haber_url = fields.get("url", "").strip()
@@ -166,8 +273,19 @@ def safe_create(fields, existing_urls):
     uploaded_name = upload_image_to_baserow(img_url) if img_url else None
     fields["gorsel"] = [{"name": uploaded_name}] if uploaded_name else []
 
-    if not fields.get("haber_metni"):
-        fields["haber_metni"] = "Metin okunamadı."
+    ham_metin = fields.get("Haber", "").strip()
+    if not ham_metin:
+        ham_metin = "Metin okunamadı."
+        fields["Haber"] = ham_metin
+
+    # Kredisiz Python Sektörel Özeti Oluştur
+    fields["haber_ozeti"] = akilli_sektorel_ozet_olustur(
+        fields.get("haber_basligi", ""),
+        ham_metin,
+        fields.get("portal", ""),
+    )
+
+    print(f"   📝 Alınan Ham Metin Uzunluğu: {len(ham_metin)} karakter")
 
     url = f"https://api.baserow.io/api/database/rows/table/{BASEROW_TABLE_ID}/?user_field_names=true"
     headers = {"Authorization": f"Token {BASEROW_TOKEN}", "Content-Type": "application/json"}
@@ -260,7 +378,7 @@ def scrape_forum_makina(existing_urls):
             safe_create({
                 "haber_basligi": baslik,
                 "gorsel": img_url,
-                "haber_metni": tam_metin,
+                "Haber": tam_metin,
                 "yayin_tarihi": format_date(date_text),
                 "portal": "Forum Makina",
                 "url": link,
@@ -316,7 +434,7 @@ def scrape_santiye(existing_urls):
             safe_create({
                 "haber_basligi": baslik,
                 "gorsel": img_url,
-                "haber_metni": tam_metin,
+                "Haber": tam_metin,
                 "yayin_tarihi": format_date(dt),
                 "portal": "Şantiye",
                 "url": link,
@@ -351,7 +469,7 @@ def scrape_formen(base_url, portal_name, existing_urls):
             safe_create({
                 "haber_basligi": baslik,
                 "gorsel": img_url,
-                "haber_metni": tam_metin,
+                "Haber": tam_metin,
                 "yayin_tarihi": format_date(dt),
                 "portal": portal_name,
                 "url": link,
@@ -389,7 +507,7 @@ def scrape_makina_market(existing_urls):
             safe_create({
                 "haber_basligi": baslik,
                 "gorsel": img_url,
-                "haber_metni": tam_metin,
+                "Haber": tam_metin,
                 "yayin_tarihi": format_date(dt),
                 "portal": "Makina Market",
                 "url": link,
@@ -426,7 +544,7 @@ def scrape_istif_mh(existing_urls):
             safe_create({
                 "haber_basligi": baslik,
                 "gorsel": img_url,
-                "haber_metni": tam_metin,
+                "Haber": tam_metin,
                 "yayin_tarihi": format_date(dt),
                 "portal": "İstif MH",
                 "url": link,
@@ -464,7 +582,7 @@ def scrape_newsplus_theme(base_url, portal_name, existing_urls):
             safe_create({
                 "haber_basligi": baslik,
                 "gorsel": img_url,
-                "haber_metni": tam_metin,
+                "Haber": tam_metin,
                 "yayin_tarihi": format_date(dt),
                 "portal": portal_name,
                 "url": link,
@@ -474,7 +592,7 @@ def scrape_newsplus_theme(base_url, portal_name, existing_urls):
         print(f"Hata ({portal_name}): {e}")
 
 if __name__ == "__main__":
-    print("📊 BAŞLIYORUZ! (Ham Haber + Görsel Modu - Her Siteden 1 Yeni Haber)")
+    print("📊 BAŞLIYORUZ! (Tam Ham Metin -> 'Haber' + Kredisiz Sektörel Özet -> 'haber_ozeti')")
     existing_urls = get_existing_urls()
 
     scrape_forum_makina(existing_urls)
