@@ -3,7 +3,7 @@ name: MAI Sektorel Haber Botu
 on:
   workflow_dispatch: # İstediğin an manuel başlatmak için
   schedule:
-    - cron: '0 8,14 * * *' # Her gün Türkiye saatiyle 11:00 ve 17:00'de çalışır
+    - cron: '0 8 * * *' # Her gün Türkiye saatiyle 11:00'de çalışır
 
 jobs:
   build:
