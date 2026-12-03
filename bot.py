@@ -15,9 +15,10 @@ load_dotenv()
 # ==========================================
 BASEROW_TOKEN = os.environ.get("BASEROW_TOKEN")
 BASEROW_TABLE_ID = "1197624"
-HEDEF_YIL = datetime.now().year  # 2026'da 2026, 2027'de otomatik 2027
-TEST_MODU = False               # False = Tüm yılı sayfa sayfa tarar
+HEDEF_YIL = datetime.now().year
+TEST_MODU = False
 MAX_PAGES_PER_SITE = 45
+MAKINA_MARKET_GORSEL_GUNCELLE = True
 
 if not BASEROW_TOKEN:
     print("❌ HATA: BASEROW_TOKEN bulunamadı!")
@@ -39,7 +40,7 @@ AYLAR = {
 }
 
 # ==========================================
-# TARİH ÇÖZÜMLEYİCİ (SADECE HEDEF YIL YAZIYSA ÇEKİM TARİHİ)
+# TARİH ÇÖZÜMLEYİCİ
 # ==========================================
 def format_date(date_str, allow_year_only_fallback=False):
     if not date_str:
@@ -253,10 +254,58 @@ def akilli_sektorel_ozet_olustur(baslik, tam_metin, portal):
     return "\n".join(maddeler) + f"\n\n📌 Odak Alanı: {odak_metni} ({portal})"
 
 # ==========================================
-# BASEROW HAFIZA & KAYIT İŞLEMLERİ
+# GÖRSEL ÇEKİCİ (HER HABERE KENDİ GÖRSELİ)
+# ==========================================
+def gecerli_gorsel_mi(url):
+    if not url:
+        return False
+    low = url.lower().strip()
+    if low.startswith("data:image") or low.startswith("blob:"):
+        return False
+    yasakli = ["logo", "icon", "sprite", "avatar", "gravatar", "blank", "1x1", "placeholder", "spinner"]
+    return not any(k in low for k in yasakli)
+
+def makina_market_detay_gorseli_bul(inner_soup, base_url, liste_kart=None):
+    seciciler = [
+        "figure.cs-entry__overlay-bg img",
+        ".cs-entry__overlay-bg img",
+        ".cs-entry__thumbnail img",
+        ".cs-entry__header img",
+        ".entry-content img",
+        "article img",
+    ]
+    if inner_soup:
+        for sel in seciciler:
+            for img in inner_soup.select(sel):
+                src = (img.get("src") or img.get("data-src") or img.get("data-lazy-src") or "").strip()
+                if not src:
+                    continue
+                aday = urljoin(base_url, src).split("?")[0]
+                if gecerli_gorsel_mi(aday):
+                    return aday.replace("http://", "https://")
+
+        og = inner_soup.find("meta", property="og:image")
+        if og and og.get("content"):
+            aday = urljoin(base_url, og["content"].strip()).split("?")[0]
+            if gecerli_gorsel_mi(aday):
+                return aday.replace("http://", "https://")
+
+    if liste_kart:
+        for sel in [".cs-entry__thumbnail .cs-overlay-background img", ".cs-entry__thumbnail img", "img"]:
+            img = liste_kart.select_one(sel)
+            if img:
+                src = (img.get("src") or img.get("data-src") or img.get("data-lazy-src") or "").strip()
+                if src:
+                    aday = urljoin(base_url, src).split("?")[0]
+                    if gecerli_gorsel_mi(aday):
+                        return aday.replace("http://", "https://")
+    return ""
+
+# ==========================================
+# BASEROW HAFIZA, GÜNCELLEME & KAYIT İŞLEMLERİ
 # ==========================================
 def get_existing_hafiza():
-    hafiza = {"urls": set(), "titles": []}
+    hafiza = {"urls": set(), "titles": [], "makina_market_rows": []}
     next_url = f"https://api.baserow.io/api/database/rows/table/{BASEROW_TABLE_ID}/?user_field_names=true&size=200"
     headers = {"Authorization": f"Token {BASEROW_TOKEN}"}
     try:
@@ -267,20 +316,31 @@ def get_existing_hafiza():
                 for row in data.get("results", []):
                     row_url = row.get("url") or row.get("URL") or row.get("link")
                     row_title = row.get("haber_basligi") or row.get("Haber Başlığı") or row.get("baslik")
+                    portal = str(row.get("portal") or "").strip()
                     if row_url:
-                        hafiza["urls"].add(str(row_url).strip())
+                        clean_u = str(row_url).strip()
+                        hafiza["urls"].add(clean_u)
+                        if portal.lower() == "makina market" and row.get("id"):
+                            hafiza["makina_market_rows"].append({
+                                "id": row["id"],
+                                "url": clean_u,
+                                "baslik": str(row_title or ""),
+                            })
                     if row_title:
                         hafiza["titles"].append((normalize_title(str(row_title)), tokenize(str(row_title))))
                 next_url = data.get("next")
             else:
                 break
-        print(f"📋 Baserow'dan {len(hafiza['urls'])} URL ve {len(hafiza['titles'])} başlık yüklendi.")
+        print(
+            f"📋 Baserow'dan {len(hafiza['urls'])} URL, {len(hafiza['titles'])} başlık "
+            f"ve {len(hafiza['makina_market_rows'])} Makina Market kaydı yüklendi."
+        )
     except Exception as e:
         print(f"⚠️ Baserow hafıza hatası: {e}")
     return hafiza
 
 def upload_image_to_baserow(img_url):
-    if not img_url:
+    if not img_url or not gecerli_gorsel_mi(img_url):
         return None
     try:
         parsed = urlparse(img_url)
@@ -308,6 +368,42 @@ def upload_image_to_baserow(img_url):
     except Exception:
         pass
     return None
+
+def guncelle_makina_market_gorselleri(hafiza):
+    if not MAKINA_MARKET_GORSEL_GUNCELLE:
+        return
+    kayitlar = hafiza.get("makina_market_rows", [])
+    print(f"\n🖼️ [MAKİNA MARKET GÖRSEL GÜNCELLEME] {len(kayitlar)} kayıt kontrol edilecek...")
+    guncellenen = 0
+    for idx, kayit in enumerate(kayitlar, start=1):
+        yeni_img_url = ""
+        link = kayit["url"]
+        row_id = kayit["id"]
+        try:
+            r = requests.get(link, timeout=20, headers=HEADERS)
+            if r.status_code != 200:
+                continue
+            soup = BeautifulSoup(r.content, "html.parser")
+            yeni_img_url = makina_market_detay_gorseli_bul(soup, link)
+            if not yeni_img_url:
+                continue
+            uploaded_name = upload_image_to_baserow(yeni_img_url)
+            if not uploaded_name:
+                continue
+
+            patch_res = requests.patch(
+                f"https://api.baserow.io/api/database/rows/table/{BASEROW_TABLE_ID}/{row_id}/?user_field_names=true",
+                headers={"Authorization": f"Token {BASEROW_TOKEN}", "Content-Type": "application/json"},
+                json={"gorsel": [{"name": uploaded_name}]},
+                timeout=20,
+            )
+            if patch_res.status_code in [200, 201]:
+                guncellenen += 1
+                print(f"   🖼️ [{idx}/{len(kayitlar)}] Güncellendi (ID:{row_id}): {kayit['baslik'][:45]}...")
+                time.sleep(0.3)
+        except Exception as e:
+            print(f"   ⚠️ Görsel güncelleme hatası (ID:{row_id}): {e}")
+    print(f"   📊 Makina Market görsel güncelleme bitti. Güncellenen: {guncellenen}")
 
 def clean_html(soup):
     garbage = [
@@ -431,7 +527,7 @@ def get_formen_image(item, inner_soup, base_url):
             img_url = modal_a["href"]
         if not img_url:
             meta_og = inner_soup.find("meta", property="og:image")
-            if meta_og and meta_og.get("content") and "logo" not in meta_og["content"].lower():
+            if meta_og and meta_og.get("content") and gecerli_gorsel_mi(meta_og["content"]):
                 img_url = meta_og["content"]
         if not img_url:
             inner_span = inner_soup.find(attrs={"data-img-url": True})
@@ -440,7 +536,7 @@ def get_formen_image(item, inner_soup, base_url):
         if not img_url:
             for im in inner_soup.select(".tdb_single_featured_image img, .tdb_single_content img, img.entry-thumb"):
                 src = im.get("src") or im.get("data-src") or im.get("data-lazy-src")
-                if src and not src.startswith("data:"):
+                if src and gecerli_gorsel_mi(src):
                     img_url = src
                     break
     if not img_url and item:
@@ -476,6 +572,7 @@ def scrape_forum_makina(hafiza):
             if not items:
                 break
 
+            atlanen = 0
             eski_sayac = 0
             for item in items:
                 baslik_div = item.find("div", class_="title")
@@ -486,6 +583,7 @@ def scrape_forum_makina(hafiza):
                 link = urljoin("https://www.forummakina.com.tr", a_tag["href"])
 
                 if link in hafiza["urls"] or benzer_haber_var_mi(baslik, hafiza) or reklam_veya_cop_mu(baslik, "", link)[0]:
+                    atlanen += 1
                     continue
 
                 date_div = item.find("div", class_="date")
@@ -501,7 +599,7 @@ def scrape_forum_makina(hafiza):
                 if yil < HEDEF_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"   🛑 {HEDEF_YIL - 1} arşivine ulaşıldı (Sayfa {page}), tamamlandı. Eklenen: {eklenen}")
+                        print(f"   📍 Taranan yer: {url} | Atlanan: {atlanen} | {HEDEF_YIL - 1} arşivine ulaşıldı, Eklenen: {eklenen}")
                         return
                     continue
                 if yil > HEDEF_YIL:
@@ -525,6 +623,7 @@ def scrape_forum_makina(hafiza):
                     eklenen += 1
                     if TEST_MODU:
                         return
+            print(f"   📍 Taranan yer: {url} | Kayıt: {len(items)} | Atlanan: {atlanen} | Toplam Eklenen: {eklenen}")
         except Exception as e:
             print(f"   ⚠️ Hata (Forum Makina S.{page}): {e}")
             break
@@ -546,6 +645,7 @@ def scrape_santiye(hafiza):
             if not items:
                 break
 
+            atlanen = 0
             eski_sayac = 0
             for content in items:
                 date_tag = content.find("li")
@@ -558,6 +658,7 @@ def scrape_santiye(hafiza):
                 link = urljoin("https://www.santiye.com.tr", baslik_tag.find("a")["href"])
 
                 if link in hafiza["urls"] or benzer_haber_var_mi(baslik, hafiza) or reklam_veya_cop_mu(baslik, "", link)[0]:
+                    atlanen += 1
                     continue
 
                 inner_r = requests.get(link, timeout=15, headers=HEADERS)
@@ -571,7 +672,7 @@ def scrape_santiye(hafiza):
                 if yil < HEDEF_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"   🛑 {HEDEF_YIL - 1} arşivine ulaşıldı (Sayfa {page}), tamamlandı. Eklenen: {eklenen}")
+                        print(f"   📍 Taranan yer: {url} | Atlanan: {atlanen} | {HEDEF_YIL - 1} arşivine ulaşıldı, Eklenen: {eklenen}")
                         return
                     continue
                 if yil > HEDEF_YIL:
@@ -610,6 +711,7 @@ def scrape_santiye(hafiza):
                     eklenen += 1
                     if TEST_MODU:
                         return
+            print(f"   📍 Taranan yer: {url} | Kayıt: {len(items)} | Atlanan: {atlanen} | Toplam Eklenen: {eklenen}")
         except Exception as e:
             print(f"   ⚠️ Hata (Şantiye S.{page}): {e}")
             break
@@ -631,6 +733,7 @@ def scrape_formen(base_url, portal_name, step_label, hafiza):
             if not items:
                 break
 
+            atlanen = 0
             eski_sayac = 0
             for item in items:
                 title_tag = item.find("h3", class_="entry-title")
@@ -640,6 +743,7 @@ def scrape_formen(base_url, portal_name, step_label, hafiza):
                 baslik = title_tag.get_text(strip=True)
 
                 if link in hafiza["urls"] or benzer_haber_var_mi(baslik, hafiza) or reklam_veya_cop_mu(baslik, "", link)[0]:
+                    atlanen += 1
                     continue
 
                 inner_r = requests.get(link, timeout=20, headers=HEADERS)
@@ -654,7 +758,7 @@ def scrape_formen(base_url, portal_name, step_label, hafiza):
                 if yil < HEDEF_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"   🛑 {HEDEF_YIL - 1} arşivine ulaşıldı (Sayfa {page}), tamamlandı. Eklenen: {eklenen}")
+                        print(f"   📍 Taranan yer: {url} | Atlanan: {atlanen} | {HEDEF_YIL - 1} arşivine ulaşıldı, Eklenen: {eklenen}")
                         return
                     continue
                 if yil > HEDEF_YIL:
@@ -675,6 +779,7 @@ def scrape_formen(base_url, portal_name, step_label, hafiza):
                     eklenen += 1
                     if TEST_MODU:
                         return
+            print(f"   📍 Taranan yer: {url} | Kayıt: {len(items)} | Atlanan: {atlanen} | Toplam Eklenen: {eklenen}")
         except Exception as e:
             print(f"   ⚠️ Hata ({portal_name} S.{page}): {e}")
             break
@@ -697,6 +802,7 @@ def scrape_makina_market(hafiza):
             if not articles:
                 break
 
+            atlanen = 0
             eski_sayac = 0
             for art in articles:
                 title_tag = art.find("h2", class_="cs-entry__title")
@@ -709,6 +815,7 @@ def scrape_makina_market(hafiza):
                 fmt_date = format_date(raw_dt, allow_year_only_fallback=True)
 
                 if link in hafiza["urls"] or benzer_haber_var_mi(baslik, hafiza) or reklam_veya_cop_mu(baslik, "", link)[0]:
+                    atlanen += 1
                     continue
 
                 inner_r = requests.get(link, timeout=20, headers=HEADERS)
@@ -722,15 +829,14 @@ def scrape_makina_market(hafiza):
                 if yil < HEDEF_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"   🛑 {HEDEF_YIL - 1} arşivine ulaşıldı (Sayfa {page}), tamamlandı. Eklenen: {eklenen}")
+                        print(f"   📍 Taranan yer: {url} | Atlanan: {atlanen} | {HEDEF_YIL - 1} arşivine ulaşıldı, Eklenen: {eklenen}")
                         return
                     continue
                 if yil > HEDEF_YIL:
                     continue
                 eski_sayac = 0
 
-                img_tag = inner_soup.select_one(".cs-entry__thumbnail img") or inner_soup.select_one(".entry-content img")
-                img_url = img_tag["src"] if (img_tag and img_tag.get("src")) else ""
+                img_url = makina_market_detay_gorseli_bul(inner_soup, link, liste_kart=art)
                 tam_metin = extract_clean_text(inner_r.content, ".entry-content")
 
                 if safe_create({
@@ -744,6 +850,7 @@ def scrape_makina_market(hafiza):
                     eklenen += 1
                     if TEST_MODU:
                         return
+            print(f"   📍 Taranan yer: {url} | Kayıt: {len(articles)} | Atlanan: {atlanen} | Toplam Eklenen: {eklenen}")
         except Exception as e:
             print(f"   ⚠️ Hata (Makina Market S.{page}): {e}")
             break
@@ -766,6 +873,7 @@ def scrape_istif_mh(hafiza):
             if not items:
                 break
 
+            atlanen = 0
             eski_sayac = 0
             for item in items:
                 title_tag = item.find("h3", class_="kanews-post-headline")
@@ -775,6 +883,7 @@ def scrape_istif_mh(hafiza):
                 baslik = title_tag.get_text(strip=True)
 
                 if link in hafiza["urls"] or benzer_haber_var_mi(baslik, hafiza) or reklam_veya_cop_mu(baslik, "", link)[0]:
+                    atlanen += 1
                     continue
 
                 inner_r = requests.get(link, timeout=20, headers=HEADERS)
@@ -789,7 +898,7 @@ def scrape_istif_mh(hafiza):
                 if yil < HEDEF_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"   🛑 {HEDEF_YIL - 1} arşivine ulaşıldı (Sayfa {page}), tamamlandı. Eklenen: {eklenen}")
+                        print(f"   📍 Taranan yer: {url} | Atlanan: {atlanen} | {HEDEF_YIL - 1} arşivine ulaşıldı, Eklenen: {eklenen}")
                         return
                     continue
                 if yil > HEDEF_YIL:
@@ -797,7 +906,7 @@ def scrape_istif_mh(hafiza):
                 eski_sayac = 0
 
                 img_tag = inner_soup.select_one(".kanews-article-thumbnail img") or inner_soup.select_one(".entry-content-inner img")
-                img_url = img_tag["src"] if (img_tag and img_tag.get("src")) else ""
+                img_url = img_tag["src"] if (img_tag and img_tag.get("src") and gecerli_gorsel_mi(img_tag["src"])) else ""
                 tam_metin = extract_clean_text(inner_r.content, ".entry-content-inner")
 
                 if safe_create({
@@ -811,6 +920,7 @@ def scrape_istif_mh(hafiza):
                     eklenen += 1
                     if TEST_MODU:
                         return
+            print(f"   📍 Taranan yer: {url} | Kayıt: {len(items)} | Atlanan: {atlanen} | Toplam Eklenen: {eklenen}")
         except Exception as e:
             print(f"   ⚠️ Hata (İstif MH S.{page}): {e}")
             break
@@ -832,6 +942,7 @@ def scrape_newsplus_theme(base_url, portal_name, step_label, hafiza):
             if not articles:
                 break
 
+            atlanen = 0
             eski_sayac = 0
             for art in articles:
                 time_tag = art.find("time")
@@ -844,6 +955,7 @@ def scrape_newsplus_theme(base_url, portal_name, step_label, hafiza):
                 link = title_tag.find("a")["href"].strip()
 
                 if link in hafiza["urls"] or benzer_haber_var_mi(baslik, hafiza) or reklam_veya_cop_mu(baslik, "", link)[0]:
+                    atlanen += 1
                     continue
 
                 inner_r = requests.get(link, timeout=15, headers=HEADERS)
@@ -857,7 +969,7 @@ def scrape_newsplus_theme(base_url, portal_name, step_label, hafiza):
                 if yil < HEDEF_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"   🛑 {HEDEF_YIL - 1} arşivine ulaşıldı (Sayfa {page}), tamamlandı. Eklenen: {eklenen}")
+                        print(f"   📍 Taranan yer: {url} | Atlanan: {atlanen} | {HEDEF_YIL - 1} arşivine ulaşıldı, Eklenen: {eklenen}")
                         return
                     continue
                 if yil > HEDEF_YIL:
@@ -865,7 +977,7 @@ def scrape_newsplus_theme(base_url, portal_name, step_label, hafiza):
                 eski_sayac = 0
 
                 img_tag = inner_soup.select_one(".single-post-thumb img") or inner_soup.select_one("article img")
-                img_url = img_tag["src"] if (img_tag and img_tag.get("src")) else ""
+                img_url = img_tag["src"] if (img_tag and img_tag.get("src") and gecerli_gorsel_mi(img_tag["src"])) else ""
                 tam_metin = extract_clean_text(inner_r.content, ".entry-content.articlebody")
 
                 if safe_create({
@@ -879,6 +991,7 @@ def scrape_newsplus_theme(base_url, portal_name, step_label, hafiza):
                     eklenen += 1
                     if TEST_MODU:
                         return
+            print(f"   📍 Taranan yer: {url} | Kayıt: {len(articles)} | Atlanan: {atlanen} | Toplam Eklenen: {eklenen}")
         except Exception as e:
             print(f"   ⚠️ Hata ({portal_name} S.{page}): {e}")
             break
@@ -930,10 +1043,12 @@ def scrape_kargo_haber(hafiza):
             if not adaylar:
                 break
 
+            atlanen = 0
             eski_sayac = 0
             for link, baslik, dt in adaylar:
                 fmt_date = format_date(dt, allow_year_only_fallback=True)
                 if link in hafiza["urls"] or benzer_haber_var_mi(baslik, hafiza) or reklam_veya_cop_mu(baslik, "", link)[0]:
+                    atlanen += 1
                     continue
 
                 inner_r = requests.get(link, timeout=20, headers=HEADERS)
@@ -945,7 +1060,9 @@ def scrape_kargo_haber(hafiza):
                 if detail_box:
                     img_tag = detail_box.select_one("img.image")
                     if img_tag and img_tag.get("src"):
-                        img_url = urljoin(base_url, img_tag["src"].split("?")[0])
+                        aday = urljoin(base_url, img_tag["src"].split("?")[0])
+                        if gecerli_gorsel_mi(aday):
+                            img_url = aday
                     date_p = detail_box.select_one("p.date")
                     if date_p:
                         fmt_date = format_date(date_p.get_text(strip=True), allow_year_only_fallback=True) or fmt_date
@@ -966,7 +1083,7 @@ def scrape_kargo_haber(hafiza):
                 if yil < HEDEF_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"   🛑 {HEDEF_YIL - 1} arşivine ulaşıldı (Sayfa {page}), tamamlandı. Eklenen: {eklenen}")
+                        print(f"   📍 Taranan yer: {url} | Atlanan: {atlanen} | {HEDEF_YIL - 1} arşivine ulaşıldı, Eklenen: {eklenen}")
                         return
                     continue
                 if yil > HEDEF_YIL:
@@ -985,6 +1102,7 @@ def scrape_kargo_haber(hafiza):
                     eklenen += 1
                     if TEST_MODU:
                         return
+            print(f"   📍 Taranan yer: {url} | Kayıt: {len(adaylar)} | Atlanan: {atlanen} | Toplam Eklenen: {eklenen}")
         except Exception as e:
             print(f"   ⚠️ Hata (Kargo Haber S.{page}): {e}")
             break
@@ -1007,6 +1125,7 @@ def scrape_thbb(hafiza):
             if not articles:
                 break
 
+            atlanen = 0
             eski_sayac = 0
             for art in articles:
                 title_a = art.select_one("h3.entry-title a")
@@ -1024,7 +1143,7 @@ def scrape_thbb(hafiza):
                 if yil < HEDEF_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"   🛑 {HEDEF_YIL - 1} arşivine ulaşıldı (Sayfa {page}), tamamlandı. Eklenen: {eklenen}")
+                        print(f"   📍 Taranan yer: {url} | Atlanan: {atlanen} | {HEDEF_YIL - 1} arşivine ulaşıldı, Eklenen: {eklenen}")
                         return
                     continue
                 if yil > HEDEF_YIL:
@@ -1032,10 +1151,11 @@ def scrape_thbb(hafiza):
                 eski_sayac = 0
 
                 if link in hafiza["urls"] or benzer_haber_var_mi(baslik, hafiza) or reklam_veya_cop_mu(baslik, "", link)[0]:
+                    atlanen += 1
                     continue
 
                 list_img = art.select_one("figure.entry-thumbnail img")
-                vitrin_img = urljoin(base_url, list_img["src"]) if (list_img and list_img.get("src")) else ""
+                vitrin_img = urljoin(base_url, list_img["src"]) if (list_img and list_img.get("src") and gecerli_gorsel_mi(list_img["src"])) else ""
 
                 inner_r = requests.get(link, timeout=20, headers=HEADERS)
                 inner_soup = BeautifulSoup(inner_r.content, "html.parser")
@@ -1046,7 +1166,9 @@ def scrape_thbb(hafiza):
                 if single_art:
                     hero_img = single_art.select_one("figure.entry-thumbnail img")
                     if hero_img and hero_img.get("src"):
-                        img_url = urljoin(base_url, hero_img["src"])
+                        aday = urljoin(base_url, hero_img["src"])
+                        if gecerli_gorsel_mi(aday):
+                            img_url = aday
 
                     content_div = single_art.select_one(".entry-content")
                     if content_div:
@@ -1069,6 +1191,7 @@ def scrape_thbb(hafiza):
                     eklenen += 1
                     if TEST_MODU:
                         return
+            print(f"   📍 Taranan yer: {url} | Kayıt: {len(articles)} | Atlanan: {atlanen} | Toplam Eklenen: {eklenen}")
         except Exception as e:
             print(f"   ⚠️ Hata (THBB S.{page}): {e}")
             break
@@ -1091,6 +1214,7 @@ def scrape_makina_store(hafiza):
             if not cards:
                 break
 
+            atlanen = 0
             eski_sayac = 0
             for card in cards:
                 title_a = card.select_one('h2 a[data-ux="article-title"]')
@@ -1104,10 +1228,11 @@ def scrape_makina_store(hafiza):
                 fmt_date = format_date(raw_dt, allow_year_only_fallback=True)
 
                 if link in hafiza["urls"] or benzer_haber_var_mi(baslik, hafiza) or reklam_veya_cop_mu(baslik, "", link)[0]:
+                    atlanen += 1
                     continue
 
                 list_img = card.select_one(".news-article-thumbnail picture img")
-                vitrin_img = list_img["src"] if (list_img and list_img.get("src")) else ""
+                vitrin_img = list_img["src"] if (list_img and list_img.get("src") and gecerli_gorsel_mi(list_img["src"])) else ""
 
                 inner_r = requests.get(link, timeout=20, headers=HEADERS)
                 inner_soup = BeautifulSoup(inner_r.content, "html.parser")
@@ -1120,7 +1245,7 @@ def scrape_makina_store(hafiza):
                 if yil < HEDEF_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"   🛑 {HEDEF_YIL - 1} arşivine ulaşıldı (Sayfa {page}), tamamlandı. Eklenen: {eklenen}")
+                        print(f"   📍 Taranan yer: {url} | Atlanan: {atlanen} | {HEDEF_YIL - 1} arşivine ulaşıldı, Eklenen: {eklenen}")
                         return
                     continue
                 if yil > HEDEF_YIL:
@@ -1129,7 +1254,7 @@ def scrape_makina_store(hafiza):
 
                 img_url = vitrin_img
                 hero_img = inner_soup.select_one("figure.article-hero picture img")
-                if hero_img and hero_img.get("src"):
+                if hero_img and hero_img.get("src") and gecerli_gorsel_mi(hero_img["src"]):
                     img_url = hero_img["src"]
 
                 blocks = []
@@ -1153,6 +1278,7 @@ def scrape_makina_store(hafiza):
                     eklenen += 1
                     if TEST_MODU:
                         return
+            print(f"   📍 Taranan yer: {url} | Kayıt: {len(cards)} | Atlanan: {atlanen} | Toplam Eklenen: {eklenen}")
         except Exception as e:
             print(f"   ⚠️ Hata (Makina Store S.{page}): {e}")
             break
@@ -1175,6 +1301,7 @@ def scrape_madencilik_turkiye(hafiza):
             if not modules:
                 break
 
+            atlanen = 0
             eski_sayac = 0
             for mod in modules:
                 title_a = mod.select_one("h3.entry-title a")
@@ -1188,10 +1315,13 @@ def scrape_madencilik_turkiye(hafiza):
                 fmt_date = format_date(raw_dt, allow_year_only_fallback=True)
 
                 if link in hafiza["urls"] or benzer_haber_var_mi(baslik, hafiza) or reklam_veya_cop_mu(baslik, "", link)[0]:
+                    atlanen += 1
                     continue
 
                 thumb_img = mod.select_one("img.entry-thumb")
                 vitrin_img = (thumb_img.get("data-img-url") or thumb_img.get("src") or "") if thumb_img else ""
+                if not gecerli_gorsel_mi(vitrin_img):
+                    vitrin_img = ""
 
                 inner_r = requests.get(link, timeout=20, headers=HEADERS)
                 inner_soup = BeautifulSoup(inner_r.content, "html.parser")
@@ -1204,7 +1334,7 @@ def scrape_madencilik_turkiye(hafiza):
                 if yil < HEDEF_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"   🛑 {HEDEF_YIL - 1} arşivine ulaşıldı (Sayfa {page}), tamamlandı. Eklenen: {eklenen}")
+                        print(f"   📍 Taranan yer: {url} | Atlanan: {atlanen} | {HEDEF_YIL - 1} arşivine ulaşıldı, Eklenen: {eklenen}")
                         return
                     continue
                 if yil > HEDEF_YIL:
@@ -1213,12 +1343,14 @@ def scrape_madencilik_turkiye(hafiza):
 
                 img_url = vitrin_img
                 feat_a = inner_soup.select_one(".td-post-featured-image a")
-                if feat_a and feat_a.get("href") and not feat_a["href"].startswith("data:"):
+                if feat_a and feat_a.get("href") and gecerli_gorsel_mi(feat_a["href"]):
                     img_url = feat_a["href"]
                 else:
                     feat_img = inner_soup.select_one(".td-post-featured-image img")
                     if feat_img:
-                        img_url = feat_img.get("data-lazy-src") or feat_img.get("src") or vitrin_img
+                        aday = feat_img.get("data-lazy-src") or feat_img.get("src") or ""
+                        if gecerli_gorsel_mi(aday):
+                            img_url = aday
 
                 blocks = []
                 content_div = inner_soup.select_one(".td-post-content")
@@ -1239,6 +1371,7 @@ def scrape_madencilik_turkiye(hafiza):
                     eklenen += 1
                     if TEST_MODU:
                         return
+            print(f"   📍 Taranan yer: {url} | Kayıt: {len(modules)} | Atlanan: {atlanen} | Toplam Eklenen: {eklenen}")
         except Exception as e:
             print(f"   ⚠️ Hata (Madencilik Türkiye S.{page}): {e}")
             break
@@ -1249,6 +1382,8 @@ if __name__ == "__main__":
     print(f"🚀 MAKİNEAI İSTİHBARAT BOTU BAŞLIYOR — {mod_adi}")
     hafiza = get_existing_hafiza()
     baslangic = len(hafiza["urls"])
+
+    guncelle_makina_market_gorselleri(hafiza)
 
     scrape_forum_makina(hafiza)
     scrape_santiye(hafiza)
