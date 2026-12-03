@@ -1,7 +1,7 @@
 name: Haber Botu Testi
 
 on:
-  workflow_dispatch: # Otomatik çalışma (cron) kapatıldı, sadece manuel çalışacak.
+  workflow_dispatch: # Test için şimdilik sadece manuel çalışacak.
 
 jobs:
   build:
@@ -18,11 +18,9 @@ jobs:
       - name: Kutuphaneleri Yukle
         run: |
           python -m pip install --upgrade pip
-          pip install requests beautifulsoup4 google-genai playwright python-dotenv
-          playwright install chromium
+          pip install requests beautifulsoup4 python-dotenv
 
       - name: Botu Calistir
         env:
           BASEROW_TOKEN: ${{ secrets.BASEROW_TOKEN }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python scraper_istihbarat.py # Eğer dosyanın adını bot.py yaptıysan burayı bot.py olarak değiştir.
+        run: python scraper_istihbarat.py
