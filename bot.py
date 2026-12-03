@@ -11,12 +11,12 @@ from datetime import datetime
 load_dotenv()
 
 # ==========================================
-# AYARLAR (BASEROW & TEST KONTROLÜ)
+# AYARLAR (BASEROW & TAM ARŞİV MODU)
 # ==========================================
 BASEROW_TOKEN = os.environ.get("BASEROW_TOKEN")
 BASEROW_TABLE_ID = "1197624"
 HEDEF_YIL = datetime.now().year  # 2026'da 2026, 2027'de otomatik 2027
-TEST_MODU = True                # True = Her akıştan 1 haber | False = Tüm yılı sayfa sayfa tara
+TEST_MODU = False               # False = Tüm yılı sayfa sayfa tarar
 MAX_PAGES_PER_SITE = 45
 
 if not BASEROW_TOKEN:
@@ -47,17 +47,14 @@ def format_date(date_str, allow_year_only_fallback=False):
     date_str = re.sub(r"\s+", " ", str(date_str)).strip()
     bugun = datetime.now().strftime("%Y-%m-%d")
 
-    # 1. ISO Formatı: 2026-12-02 veya 2026-12-02T14:30:00
     iso_match = re.search(r"\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b", date_str)
     if iso_match:
         return f"{iso_match.group(1)}-{iso_match.group(2)}-{iso_match.group(3)}"
 
-    # 2. Sayısal TR/EU Formatı: 02.12.2026, 2/12/2026, 02-12-2026
     num_match = re.search(r"\b(0?[1-9]|[12]\d|3[01])[./-](0?[1-9]|1[012])[./-](20\d{2})\b", date_str)
     if num_match:
         return f"{num_match.group(3)}-{num_match.group(2).zfill(2)}-{num_match.group(1).zfill(2)}"
 
-    # 3. Türkçe Ay İsimli Format: 02 Aralık 2026, Aralık 2, 2026
     low = date_str.lower()
     year_match = re.search(r"\b(20\d{2})\b", low)
     if not year_match:
@@ -77,7 +74,6 @@ def format_date(date_str, allow_year_only_fallback=False):
             day = day_match.group(1).zfill(2)
             return f"{year}-{month}-{day}"
 
-    # Ay/gün yoksa ve sadece hedef yıl yazıyorsa (ör. "2026") haber çekim tarihini koy
     if allow_year_only_fallback and int(year) == HEDEF_YIL:
         return bugun
 
@@ -113,7 +109,6 @@ def gercek_tarihi_bul(raw_candidate="", soup=None, container_selector=None):
             if parsed:
                 return parsed
 
-    # Detayda da gün/ay çıkmadıysa ve ham metinde hedef yıl (2026) varsa çekim tarihini al
     return format_date(raw_candidate, allow_year_only_fallback=True)
 
 def yil_kontrol(formatted_date):
@@ -386,7 +381,6 @@ def safe_create(fields, hafiza):
     yayin_tarihi = fields.get("yayin_tarihi")
 
     if not yayin_tarihi or yil_kontrol(yayin_tarihi) != HEDEF_YIL:
-        print(f"   ⏭️ Tarih {HEDEF_YIL} değil ({yayin_tarihi}), atlandı: {baslik[:40]}...")
         return False
 
     if haber_url in hafiza["urls"]:
