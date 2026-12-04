@@ -3,12 +3,16 @@ name: MAI Sektorel Haber Botu
 on:
   workflow_dispatch: # İstediğin an manuel başlatmak için
   schedule:
-    - cron: '0 8 * * *' # Her gün Türkiye saatiyle 11:00'de çalışır
+    - cron: '0 8 * * *' # Her gün Türkiye saatiyle 11:00'de çalışır (UTC 08:00)
+
+concurrency:
+  group: mai-sektorel-haber-botu
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60 # İlk 2026 arşiv taraması için geniş süre sınırı
+    timeout-minutes: 90
     steps:
       - name: Depoyu Kopyala
         uses: actions/checkout@v4
