@@ -11,14 +11,14 @@ from datetime import datetime
 load_dotenv()
 
 # ==========================================
-# AYARLAR (BASEROW & TAM ARŞİV MODU)
+# AYARLAR (BASEROW & GÜNLÜK OTOMATİK MOD)
 # ==========================================
 BASEROW_TOKEN = os.environ.get("BASEROW_TOKEN")
 BASEROW_TABLE_ID = "1197624"
 HEDEF_YIL = datetime.now().year
 TEST_MODU = False
 MAX_PAGES_PER_SITE = 45
-MAKINA_MARKET_GORSEL_GUNCELLE = True
+MAKINA_MARKET_GORSEL_GUNCELLE = False  # Eski görselleri tek sefer güncelledikten sonra False kalmalı
 
 if not BASEROW_TOKEN:
     print("❌ HATA: BASEROW_TOKEN bulunamadı!")
@@ -376,7 +376,6 @@ def guncelle_makina_market_gorselleri(hafiza):
     print(f"\n🖼️ [MAKİNA MARKET GÖRSEL GÜNCELLEME] {len(kayitlar)} kayıt kontrol edilecek...")
     guncellenen = 0
     for idx, kayit in enumerate(kayitlar, start=1):
-        yeni_img_url = ""
         link = kayit["url"]
         row_id = kayit["id"]
         try:
@@ -1378,7 +1377,7 @@ def scrape_madencilik_turkiye(hafiza):
     print(f"   📊 Madencilik Türkiye bitti. Eklenen: {eklenen}")
 
 if __name__ == "__main__":
-    mod_adi = f"1'ER HABER DOĞRULAMA MODU ({HEDEF_YIL})" if TEST_MODU else f"TAM ARŞİV MODU ({HEDEF_YIL})"
+    mod_adi = f"1'ER HABER DOĞRULAMA MODU ({HEDEF_YIL})" if TEST_MODU else f"GÜNLÜK & TAM ARŞİV MODU ({HEDEF_YIL})"
     print(f"🚀 MAKİNEAI İSTİHBARAT BOTU BAŞLIYOR — {mod_adi}")
     hafiza = get_existing_hafiza()
     baslangic = len(hafiza["urls"])
