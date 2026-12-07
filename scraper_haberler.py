@@ -23,7 +23,7 @@ BASEROW_TABLE_ID = "1197624"
 MIN_YIL = 2026                # 2026 ve sonrası (2027 dahil) alınır, 2025 ve öncesi otomatik durur
 MAX_GUVENLIK_SAYFA = 150      # Sonsuz döngüye karşı güvenlik sınırı
 
-HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "forum_makina").strip().lower()
+HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "makina_market").strip().lower()
 TARAMA_MODU = (os.environ.get("TARAMA_MODU") or "test").strip().lower()
 TEST_MODU = (TARAMA_MODU == "test")
 
@@ -311,7 +311,7 @@ def save_news_to_baserow(fields, hafiza):
         return False
 
 # ==========================================
-# SİTE 1: FORUM MAKİNA
+# SİTE 1: FORUM MAKİNA (DOĞRULANMIŞ)
 # ==========================================
 def parse_forum_makina_detail(article_url, fallback_title, fallback_img, expected_year):
     r = requests.get(article_url, headers=HEADERS, timeout=20)
@@ -434,7 +434,6 @@ def scrape_forum_makina(hafiza):
             if not items:
                 break
 
-            # Site son sayfadan sonra aynı sayfayı tekrar döndürürse durdur
             ilk_link = items[0].select_one(".newsShort a[href]") or items[0].find("a", href=True)
             sayfa_imzasi = normalize_url_key(ilk_link["href"]) if ilk_link else ""
             if sayfa_imzasi and sayfa_imzasi == onceki_sayfa_imzasi:
@@ -519,10 +518,223 @@ def scrape_forum_makina(hafiza):
     return eklenen
 
 # ==========================================
-# MODÜLER SİTE KAYIT DEFTERİ (YENİ SİTELER BURAYA EKLENECEK)
+# SİTE 2: MAKİNA MARKET (YENİ EKLENEN)
+# ==========================================
+def is_valid_makina_market_img(src):
+    if not src:
+        return False
+    low = src.lower().strip()
+    if low.startswith(("data:", "blob:")):
+        return False
+    yasakli = ["logo", "icon", "avatar", "sprite", "placeholder", "1x1"]
+    return not any(k in low for k in yasakli)
+
+def parse_makina_market_detail(article_url, fallback_title, fallback_img, fallback_date):
+    r = requests.get(article_url, headers=HEADERS, timeout=20)
+    if r.status_code != 200:
+        print(f"   ⚠️ Detay sayfası açılamadı (Kod {r.status_code}): {article_url}", flush=True)
+        return None
+
+    soup = BeautifulSoup(r.content, "html.parser")
+
+    # 1. Başlık (<h1 class="cs-entry__title"><span>...)
+    h1_el = soup.select_one("div.cs-entry__header h1.cs-entry__title") or soup.select_one("h1.cs-entry__title")
+    baslik = re.sub(r"\s+", " ", h1_el.get_text(" ", strip=True)).strip() if h1_el else fallback_title
+
+    # 2. Yayın Tarihi (<div class="cs-entry__header-info"><div class="cs-meta-date">7 Aralık 2026</div>)
+    yayin_tarihi = fallback_date
+    header_date_el = soup.select_one("div.cs-entry__header-info div.cs-meta-date") or soup.select_one("div.cs-meta-date")
+    if header_date_el:
+        parsed_dt = parse_turkish_date(header_date_el.get_text(" ", strip=True))
+        if parsed_dt:
+            yayin_tarihi = parsed_dt
+
+    if not yayin_tarihi:
+        print(f"   ⚠️ Gerçek yayın tarihi okunamadı, atlandı: {baslik[:50]}", flush=True)
+        return None
+
+    yil = extract_year(yayin_tarihi)
+    if yil is None or yil < MIN_YIL:
+        return {"skip_old": True, "year": yil}
+
+    # 3. Yüksek Çözünürlüklü Kapak Görseli (<figure class="cs-entry__overlay-bg"><img src="...">)
+    img_url = ""
+    hero_img = soup.select_one("figure.cs-entry__overlay-bg img") or soup.select_one("div.cs-entry__header img")
+    if hero_img:
+        cand = (hero_img.get("src") or hero_img.get("data-src") or "").strip()
+        if is_valid_makina_market_img(cand):
+            img_url = safe_url(cand, "https://makina-market.com.tr")
+
+    if not img_url:
+        og_img = soup.find("meta", property="og:image")
+        if og_img and og_img.get("content") and is_valid_makina_market_img(og_img["content"]):
+            img_url = safe_url(og_img["content"], "https://makina-market.com.tr")
+
+    if not img_url and fallback_img:
+        img_url = safe_url(fallback_img, "https://makina-market.com.tr")
+
+    # 4. Ham Haber Metni (<div class="entry-content">)
+    entry_content = soup.select_one("div.entry-content")
+    if not entry_content:
+        print(f"   ⚠️ div.entry-content bulunamadı: {article_url}", flush=True)
+        return None
+
+    for junk in entry_content.select("script, style, iframe, figure, .sharedaddy, .jp-relatedposts, .related-posts"):
+        junk.decompose()
+
+    paragraflar = []
+    seen = set()
+    for tag in entry_content.find_all(["p", "h2", "h3", "h4", "li"]):
+        links = tag.find_all("a", href=True)
+        txt = re.sub(r"\s+", " ", tag.get_text(" ", strip=True)).strip()
+        if not txt or len(txt) < 10:
+            continue
+        if links:
+            link_len = sum(len(a.get_text(strip=True)) for a in links)
+            if len(txt) > 0 and (link_len / len(txt)) >= 0.75:
+                continue
+        if txt not in seen:
+            seen.add(txt)
+            paragraflar.append(txt)
+
+    tam_metin = "\n\n".join(paragraflar)
+    if len(tam_metin) < 150:
+        print(f"   ⚠️ Gövde metni eksik/çok kısa ({len(tam_metin)} krk), atlandı: {baslik[:50]}", flush=True)
+        return None
+
+    uploaded_img_name, _ = download_and_upload_image(img_url, article_url)
+    if not uploaded_img_name:
+        print(f"   ⚠️ Kapak görseli indirilemedi, kayıt atlandı: {baslik[:50]}", flush=True)
+        return None
+
+    print(f"   📅 Tarih okundu: {yayin_tarihi}", flush=True)
+    return {
+        "baslik": baslik,
+        "tam_metin": tam_metin,
+        "uploaded_img_name": uploaded_img_name,
+        "yayin_tarihi": yayin_tarihi,
+    }
+
+def scrape_makina_market(hafiza):
+    print(
+        f"\n=== [MAKİNA MARKET] {MIN_YIL}+ Otomatik Tarama | Mod: {TARAMA_MODU.upper()} ===",
+        flush=True,
+    )
+    eklenen = 0
+    base_url = "https://makina-market.com.tr/category/haberler/"
+    onceki_sayfa_imzasi = None
+
+    for page in range(1, MAX_GUVENLIK_SAYFA + 1):
+        list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
+        print(f"\n[*] Sayfa {page} taranıyor: {list_url}", flush=True)
+
+        try:
+            r = requests.get(list_url, headers=HEADERS, timeout=20)
+            if r.status_code != 200:
+                print(f"[-] Liste sayfası erişim kodu: {r.status_code} (Arşiv sonu)", flush=True)
+                break
+
+            soup = BeautifulSoup(r.content, "html.parser")
+            main_area = soup.select_one("div.cs-posts-area__main")
+            if not main_area:
+                print("[-] div.cs-posts-area__main bulunamadı.", flush=True)
+                break
+
+            articles = main_area.select("article.cs-entry")
+            print(f"[+] Sayfa {page}: {len(articles)} haber kartı bulundu.", flush=True)
+            if not articles:
+                break
+
+            ilk_a = articles[0].select_one("h2.cs-entry__title a[href]")
+            sayfa_imzasi = normalize_url_key(ilk_a["href"]) if ilk_a else ""
+            if sayfa_imzasi and sayfa_imzasi == onceki_sayfa_imzasi:
+                print("[⏹] Son sayfaya ulaşıldı; tarama sonlandırıldı.", flush=True)
+                break
+            onceki_sayfa_imzasi = sayfa_imzasi
+
+            eski_sayac = 0
+            for art in articles:
+                title_a = art.select_one("h2.cs-entry__title a[href]")
+                if not title_a:
+                    continue
+
+                baslik = re.sub(r"\s+", " ", title_a.get_text(" ", strip=True)).strip()
+                article_url = safe_url(title_a["href"], "https://makina-market.com.tr")
+                url_key = normalize_url_key(article_url)
+
+                # Kart üzerindeki tarih (<div class="cs-meta-date">7 Aralık 2026</div>)
+                date_el = art.select_one("div.cs-meta-date")
+                list_date = parse_turkish_date(date_el.get_text(" ", strip=True)) if date_el else None
+                list_year = extract_year(list_date) if list_date else None
+
+                if list_year is not None and list_year < MIN_YIL:
+                    eski_sayac += 1
+                    if eski_sayac >= 3:
+                        print(f"[⏹] {list_year} yılına ulaşıldı; tüm {MIN_YIL}+ haberleri tamamlandı.", flush=True)
+                        return eklenen
+                    continue
+                eski_sayac = 0
+
+                if url_key in hafiza["url_keys"]:
+                    continue
+                if benzer_haber_var_mi(baslik, hafiza):
+                    print(f"   🔁 Benzer haber atlandı: {baslik[:50]}", flush=True)
+                    hafiza["url_keys"].add(url_key)
+                    continue
+
+                cop_mu, sebep = reklam_veya_cop_mu(baslik, "", article_url)
+                if cop_mu:
+                    print(f"   🚫 Filtrelendi ({sebep}): {baslik[:50]}", flush=True)
+                    continue
+
+                thumb_img = art.select_one("div.cs-overlay-background img")
+                thumb_url = safe_url(thumb_img["src"], "https://makina-market.com.tr") if (thumb_img and thumb_img.get("src")) else ""
+
+                detay = parse_makina_market_detail(article_url, baslik, thumb_url, list_date)
+                if not detay:
+                    continue
+                if detay.get("skip_old"):
+                    eski_sayac += 1
+                    if eski_sayac >= 3:
+                        print(f"[⏹] {detay.get('year')} yılına ulaşıldı; tarama durduruldu.", flush=True)
+                        return eklenen
+                    continue
+
+                cop_mu_detay, sebep_detay = reklam_veya_cop_mu(detay["baslik"], detay["tam_metin"], article_url)
+                if cop_mu_detay:
+                    print(f"   🚫 Detay filtrelendi ({sebep_detay}): {detay['baslik'][:50]}", flush=True)
+                    continue
+
+                ozet = akilli_sektorel_ozet_olustur(detay["baslik"], detay["tam_metin"], "Makina Market")
+
+                kayit = {
+                    "haber_basligi": detay["baslik"],
+                    "gorsel": [{"name": detay["uploaded_img_name"]}],
+                    "Haber": detay["tam_metin"],
+                    "haber_ozeti": ozet,
+                    "yayin_tarihi": detay["yayin_tarihi"],
+                    "portal": "Makina Market",
+                    "url": article_url,
+                }
+
+                if save_news_to_baserow(kayit, hafiza):
+                    eklenen += 1
+                    if TEST_MODU:
+                        print("[📍] TEST MODU: 1 örnek haber başarıyla doğrulandı ve eklendi.", flush=True)
+                        return eklenen
+
+        except Exception as e:
+            print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
+            break
+
+    return eklenen
+
+# ==========================================
+# MODÜLER SİTE KAYIT DEFTERİ
 # ==========================================
 SITES = {
     "forum_makina": scrape_forum_makina,
+    "makina_market": scrape_makina_market,
 }
 
 def main():
