@@ -27,7 +27,7 @@ BASEROW_TABLE_ID = "1197624"
 MIN_YIL = 2026                # 2026 ve sonrası (2027 dahil) alınır, 2025 ve öncesi otomatik durur
 MAX_GUVENLIK_SAYFA = 150      # Tam taramada güvenlik sınırı
 
-HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "lht").strip().lower()
+HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "maden_ve_ocak").strip().lower()
 TARAMA_MODU = (os.environ.get("TARAMA_MODU") or "test").strip().lower()
 TEST_MODU = (TARAMA_MODU == "test")
 
@@ -1221,11 +1221,11 @@ def scrape_formen_dergisi(hafiza):
     return eklenen
 
 # ==========================================
-# SİTE 5: LHT (HIZ KONTROLLÜ + RSS YEDEKLİ)
+# SİTE 5 & 6: APA YAYINCILIK ORTAK MOTOR (LHT + MADEN VE OCAK)
 # ==========================================
-def parse_lht_detail(article_url, fallback_title, fallback_img, fallback_date):
-    lht_headers = {**HEADERS, "Referer": "https://www.lht.com.tr/kategori/haber/"}
-    r = safe_get(article_url, headers=lht_headers, timeout=40, retries=4, cooldown=6.0)
+def parse_apa_newsplus_detail(article_url, fallback_title, fallback_img, fallback_date, host_root, category_url):
+    apa_headers = {**HEADERS, "Referer": category_url}
+    r = safe_get(article_url, headers=apa_headers, timeout=40, retries=4, cooldown=6.0)
     if r.status_code != 200:
         print(f"   ⚠️ Detay sayfası açılamadı (Kod {r.status_code}): {article_url}", flush=True)
         return None
@@ -1259,15 +1259,15 @@ def parse_lht_detail(article_url, fallback_title, fallback_img, fallback_date):
     if thumb_el:
         cand = (thumb_el.get("src") or thumb_el.get("data-src") or "").strip()
         if is_valid_web_img(cand):
-            img_url = safe_url(cand, "https://www.lht.com.tr")
+            img_url = safe_url(cand, host_root)
 
     if not img_url:
         og_img = soup.find("meta", property="og:image")
         if og_img and og_img.get("content") and is_valid_web_img(og_img["content"]):
-            img_url = safe_url(og_img["content"], "https://www.lht.com.tr")
+            img_url = safe_url(og_img["content"], host_root)
 
     if not img_url and fallback_img:
-        img_url = safe_url(fallback_img, "https://www.lht.com.tr")
+        img_url = safe_url(fallback_img, host_root)
 
     content_body = article_box.select_one("div.entry-content.articlebody") or article_box.select_one("div.entry-content")
     if not content_body:
@@ -1313,9 +1313,9 @@ def parse_lht_detail(article_url, fallback_title, fallback_img, fallback_date):
         "yayin_tarihi": yayin_tarihi,
     }
 
-def scrape_lht_from_rss(hafiza):
-    feed_url = "https://www.lht.com.tr/kategori/haber/feed/"
-    print(f"\n[*] LHT RSS yedeği deneniyor: {feed_url}", flush=True)
+def scrape_apa_newsplus_from_rss(hafiza, base_url, host_root, portal_name):
+    feed_url = urljoin(base_url, "feed/")
+    print(f"\n[*] {portal_name} RSS yedeği deneniyor: {feed_url}", flush=True)
     eklenen = 0
     try:
         r = safe_get(feed_url, timeout=40, retries=3, cooldown=6.0)
@@ -1335,7 +1335,7 @@ def scrape_lht_from_rss(hafiza):
                 continue
 
             baslik = re.sub(r"\s+", " ", (title_el.text or "")).strip()
-            article_url = safe_url((link_el.text or "").strip(), "https://www.lht.com.tr")
+            article_url = safe_url((link_el.text or "").strip(), host_root)
             url_key = normalize_url_key(article_url)
 
             list_date = None
@@ -1360,18 +1360,18 @@ def scrape_lht_from_rss(hafiza):
             if cop_mu:
                 continue
 
-            detay = parse_lht_detail(article_url, baslik, "", list_date)
+            detay = parse_apa_newsplus_detail(article_url, baslik, "", list_date, host_root, base_url)
             if not detay or detay.get("skip_old"):
                 continue
 
-            ozet = akilli_sektorel_ozet_olustur(detay["baslik"], detay["tam_metin"], "LHT")
+            ozet = akilli_sektorel_ozet_olustur(detay["baslik"], detay["tam_metin"], portal_name)
             kayit = {
                 "haber_basligi": detay["baslik"],
                 "gorsel": [{"name": detay["uploaded_img_name"]}],
                 "Haber": detay["tam_metin"],
                 "haber_ozeti": ozet,
                 "yayin_tarihi": detay["yayin_tarihi"],
-                "portal": "LHT",
+                "portal": portal_name,
                 "url": article_url,
             }
             if save_news_to_baserow(kayit, hafiza):
@@ -1380,26 +1380,25 @@ def scrape_lht_from_rss(hafiza):
                     return eklenen
             time.sleep(random.uniform(2.0, 3.5))
     except Exception as e:
-        print(f"   ⚠️ LHT RSS hatası: {e}", flush=True)
+        print(f"   ⚠️ {portal_name} RSS hatası: {e}", flush=True)
     return eklenen
 
-def scrape_lht(hafiza):
+def scrape_apa_newsplus_site(hafiza, base_url, host_root, portal_name):
     print(
-        f"\n=== [LHT] {MIN_YIL}+ Otomatik Tarama | Mod: {TARAMA_MODU.upper()} ===",
+        f"\n=== [{portal_name.upper()}] {MIN_YIL}+ Otomatik Tarama | Mod: {TARAMA_MODU.upper()} ===",
         flush=True,
     )
     eklenen = 0
-    base_url = "https://www.lht.com.tr/kategori/haber/"
     onceki_sayfa_imzasi = None
     max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
-    lht_headers = {**HEADERS, "Referer": "https://www.lht.com.tr/"}
+    apa_headers = {**HEADERS, "Referer": host_root}
 
     for page in range(1, max_sayfa + 1):
         list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
         print(f"\n[*] Sayfa {page} taranıyor: {list_url}", flush=True)
 
         try:
-            r = safe_get(list_url, headers=lht_headers, timeout=40, retries=4, cooldown=6.0)
+            r = safe_get(list_url, headers=apa_headers, timeout=40, retries=4, cooldown=6.0)
             if r.status_code != 200:
                 print(f"[-] Liste sayfası erişim kodu: {r.status_code} (Arşiv sonu)", flush=True)
                 break
@@ -1425,7 +1424,7 @@ def scrape_lht(hafiza):
                     continue
 
                 baslik = re.sub(r"\s+", " ", title_a.get_text(" ", strip=True)).strip()
-                article_url = safe_url(title_a["href"], "https://www.lht.com.tr")
+                article_url = safe_url(title_a["href"], host_root)
                 url_key = normalize_url_key(article_url)
 
                 time_el = art.select_one("time.entry-date")
@@ -1459,9 +1458,9 @@ def scrape_lht(hafiza):
                     continue
 
                 thumb_img = art.select_one("div.post-thumb img")
-                thumb_url = safe_url(thumb_img["src"], "https://www.lht.com.tr") if (thumb_img and thumb_img.get("src")) else ""
+                thumb_url = safe_url(thumb_img["src"], host_root) if (thumb_img and thumb_img.get("src")) else ""
 
-                detay = parse_lht_detail(article_url, baslik, thumb_url, list_date)
+                detay = parse_apa_newsplus_detail(article_url, baslik, thumb_url, list_date, host_root, base_url)
                 if not detay:
                     continue
                 if detay.get("skip_old"):
@@ -1476,7 +1475,7 @@ def scrape_lht(hafiza):
                     print(f"   🚫 Detay filtrelendi ({sebep_detay}): {detay['baslik'][:50]}", flush=True)
                     continue
 
-                ozet = akilli_sektorel_ozet_olustur(detay["baslik"], detay["tam_metin"], "LHT")
+                ozet = akilli_sektorel_ozet_olustur(detay["baslik"], detay["tam_metin"], portal_name)
 
                 kayit = {
                     "haber_basligi": detay["baslik"],
@@ -1484,7 +1483,7 @@ def scrape_lht(hafiza):
                     "Haber": detay["tam_metin"],
                     "haber_ozeti": ozet,
                     "yayin_tarihi": detay["yayin_tarihi"],
-                    "portal": "LHT",
+                    "portal": portal_name,
                     "url": article_url,
                 }
 
@@ -1494,19 +1493,34 @@ def scrape_lht(hafiza):
                         print("[📍] TEST MODU: 1 örnek haber başarıyla doğrulandı ve eklendi.", flush=True)
                         return eklenen
 
-                # WAF hız sınırına takılmamak için haber arası yumuşak bekleme
                 time.sleep(random.uniform(2.0, 3.5))
 
             time.sleep(random.uniform(2.5, 4.0))
         except Exception as e:
             print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
             if page == 1 and eklenen == 0:
-                eklenen += scrape_lht_from_rss(hafiza)
+                eklenen += scrape_apa_newsplus_from_rss(hafiza, base_url, host_root, portal_name)
             break
 
     if TEST_MODU and eklenen == 0:
         print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı.", flush=True)
     return eklenen
+
+def scrape_lht(hafiza):
+    return scrape_apa_newsplus_site(
+        hafiza,
+        "https://www.lht.com.tr/kategori/haber/",
+        "https://www.lht.com.tr/",
+        "LHT",
+    )
+
+def scrape_maden_ve_ocak(hafiza):
+    return scrape_apa_newsplus_site(
+        hafiza,
+        "https://www.madenveocak.com.tr/kategori/haber/",
+        "https://www.madenveocak.com.tr/",
+        "Maden ve Ocak",
+    )
 
 # ==========================================
 # MODÜLER SİTE KAYIT DEFTERİ
@@ -1517,6 +1531,7 @@ SITES = {
     "istif_mh": scrape_istif_mh,
     "formen_dergisi": scrape_formen_dergisi,
     "lht": scrape_lht,
+    "maden_ve_ocak": scrape_maden_ve_ocak,
 }
 
 def main():
