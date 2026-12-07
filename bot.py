@@ -33,6 +33,7 @@ if not BASEROW_TOKEN:
     sys.exit(1)
 
 BASEROW_ROWS_API = "https://api.baserow.io/api/database/rows/table"
+BASEROW_FIELDS_API = "https://api.baserow.io/api/database/fields/table"
 BASEROW_UPLOAD_API = "https://api.baserow.io/api/user-files/upload-file/"
 
 HEADERS = {
@@ -164,12 +165,32 @@ def benzer_haber_var_mi(baslik, hafiza):
                 return True
     return False
 
-def kategori_belirle(baslik, tam_metin):
+def get_baserow_kategori_map():
+    """Baserow'daki kategori seçeneklerinin birebir harf duyarlı adlarını okur."""
+    kat_map = {}
+    try:
+        res = requests.get(
+            f"{BASEROW_FIELDS_API}/{BASEROW_TABLE_ID}/",
+            headers={"Authorization": f"Token {BASEROW_TOKEN}"},
+            timeout=15,
+        )
+        if res.status_code == 200:
+            for field in res.json():
+                if field.get("name") == "kategori":
+                    for opt in field.get("select_options", []):
+                        val = opt.get("value", "").strip()
+                        if val:
+                            kat_map[val.lower()] = val
+    except Exception:
+        pass
+    return kat_map
+
+def kategori_belirle(baslik, tam_metin, kat_map=None):
     b_low = (baslik or "").lower()
     m_low = (tam_metin or "").lower()
 
     kurallar = {
-        "İstif & Depo": [
+        "İstif Makineleri": [
             "forklift", "istif", "transpalet", "reach truck", "iç lojistik",
             "intralojistik", "depo", "antrepo", "elleçleme", "linde", "jungheinrich",
             "still", "toyota material", "hasel", "raf sistemi"
@@ -210,7 +231,11 @@ def kategori_belirle(baslik, tam_metin):
         puanlar[kat] = puan
 
     en_iyi_kat = max(puanlar, key=puanlar.get)
-    return en_iyi_kat if puanlar[en_iyi_kat] >= 4 else "Genel Sektörel"
+    secilen = en_iyi_kat if puanlar[en_iyi_kat] >= 4 else "Genel Sektörel"
+
+    if kat_map and secilen.lower() in kat_map:
+        return kat_map[secilen.lower()]
+    return secilen
 
 def akilli_sektorel_ozet_olustur(baslik, tam_metin, portal):
     temiz_metin = re.sub(r"\s+", " ", tam_metin).strip()
@@ -264,7 +289,7 @@ def akilli_sektorel_ozet_olustur(baslik, tam_metin, portal):
 # BASEROW HAFIZA, GÖRSEL & KAYIT
 # ==========================================
 def get_existing_hafiza():
-    hafiza = {"url_keys": set(), "titles": []}
+    hafiza = {"url_keys": set(), "titles": [], "kat_map": get_baserow_kategori_map()}
     next_url = f"{BASEROW_ROWS_API}/{BASEROW_TABLE_ID}/?user_field_names=true&size=200"
     headers = {"Authorization": f"Token {BASEROW_TOKEN}"}
     try:
@@ -287,7 +312,6 @@ def get_existing_hafiza():
     return hafiza
 
 def download_and_upload_image(img_url, referer_url=""):
-    """Görseli indirir, Baserow'a yükler; ayrıca sunucunun Last-Modified tarihini döndürür."""
     if not img_url:
         return None, None
 
@@ -301,14 +325,12 @@ def download_and_upload_image(img_url, referer_url=""):
 
         r = requests.get(target_url, headers=dl_headers, timeout=20)
         if r.status_code != 200 or len(r.content) < 1500:
-            # https ile gelmezse http dene (bazı eski IIS görsel linkleri için)
             if target_url.startswith("https://"):
                 r = requests.get(target_url.replace("https://", "http://", 1), headers=dl_headers, timeout=20)
         if r.status_code != 200 or len(r.content) < 1500:
             print(f"   ⚠️ Görsel indirilemedi (Kod {r.status_code}): {target_url}", flush=True)
             return None, None
 
-        # Görselin sunucudaki gerçek yüklenme tarihini oku
         lm_header = r.headers.get("Last-Modified")
         if lm_header:
             try:
@@ -377,7 +399,6 @@ def parse_forum_makina_detail(article_url, fallback_title, fallback_img, expecte
         print(f"   ⚠️ #pnlNewsDetail bulunamadı: {article_url}", flush=True)
         return None
 
-    # 1. Yıl kontrolü (<div class="detailDate">2026</div>)
     detail_date_el = panel.select_one(".detailDate")
     detail_year = extract_year(detail_date_el.get_text(strip=True)) if detail_date_el else expected_year
     if detail_year is None or detail_year < MIN_YIL:
@@ -388,11 +409,9 @@ def parse_forum_makina_detail(article_url, fallback_title, fallback_img, expecte
         print(f"   ⚠️ .newsDetail bulunamadı: {article_url}", flush=True)
         return None
 
-    # 2. Başlık (<table class="likeSpace"><td class="title"><span>...)
     title_el = news_detail.select_one("table.likeSpace td.title span")
     baslik = re.sub(r"\s+", " ", title_el.get_text(" ", strip=True)).strip() if title_el else fallback_title
 
-    # 3. Kapak Görseli (div.newsDetail içindeki gallery/news görseli; alttaki FM Sosyal medya banner'ı hariç)
     img_url = ""
     for img in news_detail.find_all("img", src=True):
         src = img["src"].strip()
@@ -405,7 +424,6 @@ def parse_forum_makina_detail(article_url, fallback_title, fallback_img, expecte
     if not img_url and fallback_img:
         img_url = safe_url(fallback_img, "https://www.forummakina.com.tr")
 
-    # 4. Ham Haber Metni (reklam, paylaşım tablosu, script ve sosyal medya görseli temizlenir)
     for junk in news_detail.select("table.likeSpace, script, style, iframe, .share, .twit"):
         junk.decompose()
 
@@ -417,7 +435,6 @@ def parse_forum_makina_detail(article_url, fallback_title, fallback_img, expecte
         txt = re.sub(r"\s+", " ", tag.get_text(" ", strip=True)).strip()
         if not txt or len(txt) < 10:
             continue
-        # Başlığın gövde içinde kırmızı tekrarını atla
         if not paragraflar and normalize_title(txt) == norm_baslik:
             continue
         if txt not in seen:
@@ -429,13 +446,11 @@ def parse_forum_makina_detail(article_url, fallback_title, fallback_img, expecte
         print(f"   ⚠️ Gövde metni eksik/çok kısa ({len(tam_metin)} krk), atlandı: {baslik[:50]}", flush=True)
         return None
 
-    # 5. Görseli indir + gerçek yükleme tarihini al
     uploaded_img_name, img_last_mod = download_and_upload_image(img_url, article_url)
     if not uploaded_img_name:
         print(f"   ⚠️ Kapak görseli alınamadı, kayıt atlandı: {baslik[:50]}", flush=True)
         return None
 
-    # 6. Gerçek tarih belirleme sırası: (1) Görsel Last-Modified -> (2) Metin içi tarih -> (3) Güncel yıl fallback
     yayin_tarihi = None
     tarih_kaynagi = ""
 
@@ -503,7 +518,6 @@ def scrape_forum_makina(hafiza):
                 article_url = safe_url(link_a["href"], base_host)
                 url_key = normalize_url_key(article_url)
 
-                # Liste üzerindeki yıl etiketi (<div class="date">2026</div>)
                 date_div = item.select_one(".newsShort .date")
                 list_year = extract_year(date_div.get_text(strip=True)) if date_div else None
 
@@ -545,7 +559,7 @@ def scrape_forum_makina(hafiza):
                     print(f"   🚫 Detay filtrelendi ({sebep_detay}): {detay['baslik'][:50]}", flush=True)
                     continue
 
-                kategori = kategori_belirle(detay["baslik"], detay["tam_metin"])
+                kategori = kategori_belirle(detay["baslik"], detay["tam_metin"], hafiza.get("kat_map"))
                 ozet = akilli_sektorel_ozet_olustur(detay["baslik"], detay["tam_metin"], "Forum Makina")
 
                 kayit = {
