@@ -13,18 +13,8 @@ on:
         options:
           - tumu
           - forum_makina
-      baslangic_sayfa:
-        description: 'Başlangıç Sayfası (Örn: 1)'
-        required: true
-        default: '1'
-        type: string
-      bitis_sayfa:
-        description: 'Bitiş Sayfası (Örn: 1 veya 10)'
-        required: true
-        default: '1'
-        type: string
       mod:
-        description: 'Tarama Modu (test = 1 örnek haber, tam = seçilen aralık)'
+        description: 'Tarama Modu (test = 1 örnek haber, tam = tüm 2026 arşivi)'
         required: true
         default: 'test'
         type: choice
@@ -52,7 +42,5 @@ jobs:
         env:
           BASEROW_TOKEN: ${{ secrets.BASEROW_TOKEN }}
           HEDEF_SITE: ${{ github.event_name == 'schedule' && 'tumu' || inputs.hedef_site }}
-          BASLANGIC_SAYFA: ${{ github.event_name == 'schedule' && '1' || inputs.baslangic_sayfa }}
-          BITIS_SAYFA: ${{ github.event_name == 'schedule' && '2' || inputs.bitis_sayfa }}
           TARAMA_MODU: ${{ github.event_name == 'schedule' && 'tam' || inputs.mod }}
         run: python -u scraper_haberler.py
