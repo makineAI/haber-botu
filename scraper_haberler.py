@@ -2,6 +2,8 @@ import os
 import re
 import sys
 import time
+import random
+import xml.etree.ElementTree as ET
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -37,9 +39,16 @@ BASEROW_ROWS_API = "https://api.baserow.io/api/database/rows/table"
 BASEROW_UPLOAD_API = "https://api.baserow.io/api/user-files/upload-file/"
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Accept-Encoding": "gzip, deflate",
+    "Connection": "keep-alive",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
 }
 
 # ==========================================
@@ -51,7 +60,7 @@ def build_session():
         total=3,
         read=3,
         connect=3,
-        backoff_factor=1.5,
+        backoff_factor=2.0,
         status_forcelist=[429, 500, 502, 503, 504],
         allowed_methods=["GET", "POST"],
     )
@@ -62,7 +71,7 @@ def build_session():
 
 SESSION = build_session()
 
-def safe_get(url, headers=None, timeout=25, retries=3):
+def safe_get(url, headers=None, timeout=35, retries=4, cooldown=3.0):
     req_headers = headers if headers is not None else HEADERS
     last_err = None
     for attempt in range(1, retries + 1):
@@ -71,7 +80,9 @@ def safe_get(url, headers=None, timeout=25, retries=3):
         except Exception as e:
             last_err = e
             if attempt < retries:
-                time.sleep(2 * attempt)
+                bekleme = cooldown * attempt
+                print(f"   ⏳ Bağlantı gecikmesi ({attempt}/{retries}), {bekleme:.0f} sn bekleniyor...", flush=True)
+                time.sleep(bekleme)
     raise last_err
 
 AYLAR = {
@@ -271,7 +282,7 @@ def get_existing_hafiza():
         print(f"⚠️ Baserow hafıza okuma uyarısı: {e}", flush=True)
     return hafiza
 
-def download_and_upload_image(img_url, referer_url=""):
+def download_and_upload_image(img_url, referer_url="", timeout=35):
     if not img_url:
         return None, None
 
@@ -279,15 +290,15 @@ def download_and_upload_image(img_url, referer_url=""):
     last_mod_date = None
 
     try:
-        dl_headers = {**HEADERS}
+        dl_headers = {**HEADERS, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
         if referer_url:
             dl_headers["Referer"] = referer_url
 
-        r = safe_get(target_url, headers=dl_headers, timeout=25)
+        r = safe_get(target_url, headers=dl_headers, timeout=timeout, retries=3, cooldown=3.0)
         if r.status_code != 200 or len(r.content) < 1500:
-            r = safe_get(target_url, headers=HEADERS, timeout=25)
+            r = safe_get(target_url, headers=HEADERS, timeout=timeout, retries=2, cooldown=3.0)
         if (r.status_code != 200 or len(r.content) < 1500) and target_url.startswith("https://"):
-            r = safe_get(target_url.replace("https://", "http://", 1), headers=HEADERS, timeout=25)
+            r = safe_get(target_url.replace("https://", "http://", 1), headers=HEADERS, timeout=timeout, retries=2, cooldown=3.0)
         if r.status_code != 200 or len(r.content) < 1500:
             print(f"   ⚠️ Görsel indirilemedi (Kod {r.status_code}): {target_url}", flush=True)
             return None, None
@@ -868,7 +879,7 @@ def scrape_istif_mh(hafiza):
     base_url = "https://istifmaterialhandling.com/category/haber/"
     onceki_sayfa_imzasi = None
     max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
-    kumulatif_eski_sayac = 0  # 2026 haberi görünce sıfırlanmaz; 5 adet 2025 görünce taramayı keser
+    kumulatif_eski_sayac = 0
 
     for page in range(1, max_sayfa + 1):
         list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
@@ -1210,10 +1221,11 @@ def scrape_formen_dergisi(hafiza):
     return eklenen
 
 # ==========================================
-# SİTE 5: LHT (YENİ EKLENEN)
+# SİTE 5: LHT (HIZ KONTROLLÜ + RSS YEDEKLİ)
 # ==========================================
 def parse_lht_detail(article_url, fallback_title, fallback_img, fallback_date):
-    r = safe_get(article_url)
+    lht_headers = {**HEADERS, "Referer": "https://www.lht.com.tr/kategori/haber/"}
+    r = safe_get(article_url, headers=lht_headers, timeout=40, retries=4, cooldown=6.0)
     if r.status_code != 200:
         print(f"   ⚠️ Detay sayfası açılamadı (Kod {r.status_code}): {article_url}", flush=True)
         return None
@@ -1221,11 +1233,9 @@ def parse_lht_detail(article_url, fallback_title, fallback_img, fallback_date):
     soup = BeautifulSoup(r.content, "html.parser")
     article_box = soup.select_one("article.main-article") or soup
 
-    # 1. Başlık (<h1 itemprop="headline mainEntityOfPage" class="entry-title">)
     h1_el = article_box.select_one("h1.entry-title")
     baslik = re.sub(r"\s+", " ", h1_el.get_text(" ", strip=True)).strip() if h1_el else fallback_title
 
-    # 2. Yayın Tarihi (<time itemprop="datePublished" class="entry-date" datetime="2026-12-04T11:29:36+03:00">4 Aralık 2026...)
     yayin_tarihi = fallback_date
     time_el = article_box.select_one("time.entry-date") or article_box.select_one("span.posted-on time")
     if time_el:
@@ -1244,7 +1254,6 @@ def parse_lht_detail(article_url, fallback_title, fallback_img, fallback_date):
         print(f"   ⏭️ Eski tarihli haber ({yayin_tarihi}): {baslik[:45]}", flush=True)
         return {"skip_old": True, "year": yil}
 
-    # 3. Tam Kapak Görseli (<div class="single-post-thumb"><img src="...">)
     img_url = ""
     thumb_el = article_box.select_one("div.single-post-thumb img")
     if thumb_el:
@@ -1260,7 +1269,6 @@ def parse_lht_detail(article_url, fallback_title, fallback_img, fallback_date):
     if not img_url and fallback_img:
         img_url = safe_url(fallback_img, "https://www.lht.com.tr")
 
-    # 4. Ham Haber Metni (<div class="entry-content articlebody">)
     content_body = article_box.select_one("div.entry-content.articlebody") or article_box.select_one("div.entry-content")
     if not content_body:
         print(f"   ⚠️ div.entry-content.articlebody bulunamadı: {article_url}", flush=True)
@@ -1289,9 +1297,9 @@ def parse_lht_detail(article_url, fallback_title, fallback_img, fallback_date):
         print(f"   ⚠️ Gövde metni eksik/çok kısa ({len(tam_metin)} krk), atlandı: {baslik[:50]}", flush=True)
         return None
 
-    uploaded_img_name, _ = download_and_upload_image(img_url, article_url)
+    uploaded_img_name, _ = download_and_upload_image(img_url, article_url, timeout=40)
     if not uploaded_img_name and fallback_img and fallback_img != img_url:
-        uploaded_img_name, _ = download_and_upload_image(fallback_img, article_url)
+        uploaded_img_name, _ = download_and_upload_image(fallback_img, article_url, timeout=40)
 
     if not uploaded_img_name:
         print(f"   ⚠️ Kapak görseli indirilemedi ({img_url}), kayıt atlandı: {baslik[:50]}", flush=True)
@@ -1305,6 +1313,76 @@ def parse_lht_detail(article_url, fallback_title, fallback_img, fallback_date):
         "yayin_tarihi": yayin_tarihi,
     }
 
+def scrape_lht_from_rss(hafiza):
+    feed_url = "https://www.lht.com.tr/kategori/haber/feed/"
+    print(f"\n[*] LHT RSS yedeği deneniyor: {feed_url}", flush=True)
+    eklenen = 0
+    try:
+        r = safe_get(feed_url, timeout=40, retries=3, cooldown=6.0)
+        if r.status_code != 200:
+            print(f"[-] RSS erişim kodu: {r.status_code}", flush=True)
+            return 0
+
+        root = ET.fromstring(r.content)
+        items = root.findall(".//item")
+        print(f"[+] RSS akışında {len(items)} haber bulundu.", flush=True)
+
+        for item in items:
+            title_el = item.find("title")
+            link_el = item.find("link")
+            pub_el = item.find("pubDate")
+            if title_el is None or link_el is None:
+                continue
+
+            baslik = re.sub(r"\s+", " ", (title_el.text or "")).strip()
+            article_url = safe_url((link_el.text or "").strip(), "https://www.lht.com.tr")
+            url_key = normalize_url_key(article_url)
+
+            list_date = None
+            if pub_el is not None and pub_el.text:
+                try:
+                    list_date = parsedate_to_datetime(pub_el.text.strip()).strftime("%Y-%m-%d")
+                except Exception:
+                    list_date = parse_turkish_date(pub_el.text)
+
+            list_year = extract_year(list_date) if list_date else None
+            if list_year is not None and list_year < MIN_YIL:
+                break
+
+            if url_key in hafiza["url_keys"]:
+                continue
+            if benzer_haber_var_mi(baslik, hafiza):
+                print(f"   🔁 Benzer haber atlandı (diğer sitede var): {baslik[:50]}", flush=True)
+                hafiza["url_keys"].add(url_key)
+                continue
+
+            cop_mu, sebep = reklam_veya_cop_mu(baslik, "", article_url)
+            if cop_mu:
+                continue
+
+            detay = parse_lht_detail(article_url, baslik, "", list_date)
+            if not detay or detay.get("skip_old"):
+                continue
+
+            ozet = akilli_sektorel_ozet_olustur(detay["baslik"], detay["tam_metin"], "LHT")
+            kayit = {
+                "haber_basligi": detay["baslik"],
+                "gorsel": [{"name": detay["uploaded_img_name"]}],
+                "Haber": detay["tam_metin"],
+                "haber_ozeti": ozet,
+                "yayin_tarihi": detay["yayin_tarihi"],
+                "portal": "LHT",
+                "url": article_url,
+            }
+            if save_news_to_baserow(kayit, hafiza):
+                eklenen += 1
+                if TEST_MODU:
+                    return eklenen
+            time.sleep(random.uniform(2.0, 3.5))
+    except Exception as e:
+        print(f"   ⚠️ LHT RSS hatası: {e}", flush=True)
+    return eklenen
+
 def scrape_lht(hafiza):
     print(
         f"\n=== [LHT] {MIN_YIL}+ Otomatik Tarama | Mod: {TARAMA_MODU.upper()} ===",
@@ -1314,13 +1392,14 @@ def scrape_lht(hafiza):
     base_url = "https://www.lht.com.tr/kategori/haber/"
     onceki_sayfa_imzasi = None
     max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
+    lht_headers = {**HEADERS, "Referer": "https://www.lht.com.tr/"}
 
     for page in range(1, max_sayfa + 1):
         list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
         print(f"\n[*] Sayfa {page} taranıyor: {list_url}", flush=True)
 
         try:
-            r = safe_get(list_url)
+            r = safe_get(list_url, headers=lht_headers, timeout=40, retries=4, cooldown=6.0)
             if r.status_code != 200:
                 print(f"[-] Liste sayfası erişim kodu: {r.status_code} (Arşiv sonu)", flush=True)
                 break
@@ -1415,9 +1494,14 @@ def scrape_lht(hafiza):
                         print("[📍] TEST MODU: 1 örnek haber başarıyla doğrulandı ve eklendi.", flush=True)
                         return eklenen
 
-            time.sleep(0.5)
+                # WAF hız sınırına takılmamak için haber arası yumuşak bekleme
+                time.sleep(random.uniform(2.0, 3.5))
+
+            time.sleep(random.uniform(2.5, 4.0))
         except Exception as e:
             print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
+            if page == 1 and eklenen == 0:
+                eklenen += scrape_lht_from_rss(hafiza)
             break
 
     if TEST_MODU and eklenen == 0:
