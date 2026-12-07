@@ -23,7 +23,7 @@ BASEROW_TABLE_ID = "1197624"
 MIN_YIL = 2026                # 2026 ve sonrası (2027 dahil) alınır, 2025 ve öncesi otomatik durur
 MAX_GUVENLIK_SAYFA = 150      # Sonsuz döngüye karşı güvenlik sınırı
 
-HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "makina_market").strip().lower()
+HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "istif_mh").strip().lower()
 TARAMA_MODU = (os.environ.get("TARAMA_MODU") or "test").strip().lower()
 TEST_MODU = (TARAMA_MODU == "test")
 
@@ -518,9 +518,9 @@ def scrape_forum_makina(hafiza):
     return eklenen
 
 # ==========================================
-# SİTE 2: MAKİNA MARKET (YENİ EKLENEN)
+# SİTE 2: MAKİNA MARKET (DOĞRULANMIŞ)
 # ==========================================
-def is_valid_makina_market_img(src):
+def is_valid_web_img(src):
     if not src:
         return False
     low = src.lower().strip()
@@ -537,11 +537,9 @@ def parse_makina_market_detail(article_url, fallback_title, fallback_img, fallba
 
     soup = BeautifulSoup(r.content, "html.parser")
 
-    # 1. Başlık (<h1 class="cs-entry__title"><span>...)
     h1_el = soup.select_one("div.cs-entry__header h1.cs-entry__title") or soup.select_one("h1.cs-entry__title")
     baslik = re.sub(r"\s+", " ", h1_el.get_text(" ", strip=True)).strip() if h1_el else fallback_title
 
-    # 2. Yayın Tarihi (<div class="cs-entry__header-info"><div class="cs-meta-date">7 Aralık 2026</div>)
     yayin_tarihi = fallback_date
     header_date_el = soup.select_one("div.cs-entry__header-info div.cs-meta-date") or soup.select_one("div.cs-meta-date")
     if header_date_el:
@@ -557,23 +555,21 @@ def parse_makina_market_detail(article_url, fallback_title, fallback_img, fallba
     if yil is None or yil < MIN_YIL:
         return {"skip_old": True, "year": yil}
 
-    # 3. Yüksek Çözünürlüklü Kapak Görseli (<figure class="cs-entry__overlay-bg"><img src="...">)
     img_url = ""
     hero_img = soup.select_one("figure.cs-entry__overlay-bg img") or soup.select_one("div.cs-entry__header img")
     if hero_img:
         cand = (hero_img.get("src") or hero_img.get("data-src") or "").strip()
-        if is_valid_makina_market_img(cand):
+        if is_valid_web_img(cand):
             img_url = safe_url(cand, "https://makina-market.com.tr")
 
     if not img_url:
         og_img = soup.find("meta", property="og:image")
-        if og_img and og_img.get("content") and is_valid_makina_market_img(og_img["content"]):
+        if og_img and og_img.get("content") and is_valid_web_img(og_img["content"]):
             img_url = safe_url(og_img["content"], "https://makina-market.com.tr")
 
     if not img_url and fallback_img:
         img_url = safe_url(fallback_img, "https://makina-market.com.tr")
 
-    # 4. Ham Haber Metni (<div class="entry-content">)
     entry_content = soup.select_one("div.entry-content")
     if not entry_content:
         print(f"   ⚠️ div.entry-content bulunamadı: {article_url}", flush=True)
@@ -662,7 +658,6 @@ def scrape_makina_market(hafiza):
                 article_url = safe_url(title_a["href"], "https://makina-market.com.tr")
                 url_key = normalize_url_key(article_url)
 
-                # Kart üzerindeki tarih (<div class="cs-meta-date">7 Aralık 2026</div>)
                 date_el = art.select_one("div.cs-meta-date")
                 list_date = parse_turkish_date(date_el.get_text(" ", strip=True)) if date_el else None
                 list_year = extract_year(list_date) if list_date else None
@@ -730,11 +725,216 @@ def scrape_makina_market(hafiza):
     return eklenen
 
 # ==========================================
+# SİTE 3: İSTİF MATERIAL HANDLING (YENİ EKLENEN)
+# ==========================================
+def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_date):
+    r = requests.get(article_url, headers=HEADERS, timeout=20)
+    if r.status_code != 200:
+        print(f"   ⚠️ Detay sayfası açılamadı (Kod {r.status_code}): {article_url}", flush=True)
+        return None
+
+    soup = BeautifulSoup(r.content, "html.parser")
+    article_box = soup.select_one("article.kanews-article") or soup
+
+    # 1. Başlık (<h1 class="kanews-article-title"><span class="kanews-article-title-inner">...)
+    h1_el = article_box.select_one("h1.kanews-article-title .kanews-article-title-inner") or article_box.select_one("h1.kanews-article-title")
+    baslik = re.sub(r"\s+", " ", h1_el.get_text(" ", strip=True)).strip() if h1_el else fallback_title
+
+    # 2. Kesin Yayın Tarihi (<time class="entry-date published updated" datetime="2026-11-23T14:44:43+00:00">23 Kasım 2026, 14:44</time>)
+    yayin_tarihi = fallback_date
+    time_el = article_box.select_one("time.entry-date") or article_box.select_one("span.posted-on time")
+    if time_el:
+        raw_dt = (time_el.get("datetime") or time_el.get_text(" ", strip=True)).strip()
+        parsed_dt = parse_turkish_date(raw_dt)
+        if parsed_dt:
+            yayin_tarihi = parsed_dt
+
+    if not yayin_tarihi:
+        print(f"   ⚠️ Gerçek yayın tarihi okunamadı, atlandı: {baslik[:50]}", flush=True)
+        return None
+
+    yil = extract_year(yayin_tarihi)
+    if yil is None or yil < MIN_YIL:
+        return {"skip_old": True, "year": yil}
+
+    # 3. Tam Kapak Görseli (<div class="kanews-article-thumbnail"><img src="...">)
+    img_url = ""
+    thumb_el = article_box.select_one("div.kanews-article-thumbnail img")
+    if thumb_el:
+        cand = (thumb_el.get("src") or thumb_el.get("data-src") or "").strip()
+        if is_valid_web_img(cand):
+            img_url = safe_url(cand, "https://istifmaterialhandling.com")
+
+    if not img_url:
+        og_img = soup.find("meta", property="og:image")
+        if og_img and og_img.get("content") and is_valid_web_img(og_img["content"]):
+            img_url = safe_url(og_img["content"], "https://istifmaterialhandling.com")
+
+    if not img_url and fallback_img:
+        img_url = safe_url(fallback_img, "https://istifmaterialhandling.com")
+
+    # 4. Ham Haber Metni (<div class="entry-content-inner">, içindeki #related-articles temizlenir)
+    content_inner = article_box.select_one("div.entry-content-inner") or article_box.select_one("div.entry-content")
+    if not content_inner:
+        print(f"   ⚠️ div.entry-content-inner bulunamadı: {article_url}", flush=True)
+        return None
+
+    for junk in content_inner.select("#related-articles, #newsletter, script, style, iframe, figure, .kanews-popup"):
+        junk.decompose()
+
+    paragraflar = []
+    seen = set()
+    for tag in content_inner.find_all(["p", "h2", "h3", "h4", "li"]):
+        links = tag.find_all("a", href=True)
+        txt = re.sub(r"\s+", " ", tag.get_text(" ", strip=True)).strip()
+        if not txt or len(txt) < 10:
+            continue
+        if links:
+            link_len = sum(len(a.get_text(strip=True)) for a in links)
+            if len(txt) > 0 and (link_len / len(txt)) >= 0.75:
+                continue
+        if txt not in seen:
+            seen.add(txt)
+            paragraflar.append(txt)
+
+    tam_metin = "\n\n".join(paragraflar)
+    if len(tam_metin) < 150:
+        print(f"   ⚠️ Gövde metni eksik/çok kısa ({len(tam_metin)} krk), atlandı: {baslik[:50]}", flush=True)
+        return None
+
+    uploaded_img_name, _ = download_and_upload_image(img_url, article_url)
+    if not uploaded_img_name:
+        print(f"   ⚠️ Kapak görseli indirilemedi, kayıt atlandı: {baslik[:50]}", flush=True)
+        return None
+
+    print(f"   📅 Tarih okundu: {yayin_tarihi}", flush=True)
+    return {
+        "baslik": baslik,
+        "tam_metin": tam_metin,
+        "uploaded_img_name": uploaded_img_name,
+        "yayin_tarihi": yayin_tarihi,
+    }
+
+def scrape_istif_mh(hafiza):
+    print(
+        f"\n=== [İSTİF MATERIAL HANDLING] {MIN_YIL}+ Otomatik Tarama | Mod: {TARAMA_MODU.upper()} ===",
+        flush=True,
+    )
+    eklenen = 0
+    base_url = "https://istifmaterialhandling.com/category/haber/"
+    onceki_sayfa_imzasi = None
+
+    for page in range(1, MAX_GUVENLIK_SAYFA + 1):
+        list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
+        print(f"\n[*] Sayfa {page} taranıyor: {list_url}", flush=True)
+
+        try:
+            r = requests.get(list_url, headers=HEADERS, timeout=20)
+            if r.status_code != 200:
+                print(f"[-] Liste sayfası erişim kodu: {r.status_code} (Arşiv sonu)", flush=True)
+                break
+
+            soup = BeautifulSoup(r.content, "html.parser")
+            list_container = soup.select_one("div[kanews-data-load-more]") or soup.select_one("div.kanews-posts-style-3")
+            if not list_container:
+                print("[-] Haber listesi bloğu bulunamadı.", flush=True)
+                break
+
+            items = list_container.select("div.kanews-post-item")
+            print(f"[+] Sayfa {page}: {len(items)} haber kartı bulundu.", flush=True)
+            if not items:
+                break
+
+            ilk_a = items[0].select_one("h3.kanews-post-headline a[href]")
+            sayfa_imzasi = normalize_url_key(ilk_a["href"]) if ilk_a else ""
+            if sayfa_imzasi and sayfa_imzasi == onceki_sayfa_imzasi:
+                print("[⏹] Son sayfaya ulaşıldı; tarama sonlandırıldı.", flush=True)
+                break
+            onceki_sayfa_imzasi = sayfa_imzasi
+
+            eski_sayac = 0
+            for item in items:
+                title_a = item.select_one("h3.kanews-post-headline a[href]")
+                if not title_a:
+                    continue
+
+                baslik = re.sub(r"\s+", " ", title_a.get_text(" ", strip=True)).strip()
+                article_url = safe_url(title_a["href"], "https://istifmaterialhandling.com")
+                url_key = normalize_url_key(article_url)
+
+                # Büyük kartlarda açık tarih varsa ön kontrol yap (küçük kartlarda "2 hafta önce" yazar, detaydan okunur)
+                list_date = parse_turkish_date(item.get_text(" ", strip=True))
+                list_year = extract_year(list_date) if list_date else None
+
+                if list_year is not None and list_year < MIN_YIL:
+                    eski_sayac += 1
+                    if eski_sayac >= 3:
+                        print(f"[⏹] {list_year} yılına ulaşıldı; tüm {MIN_YIL}+ haberleri tamamlandı.", flush=True)
+                        return eklenen
+                    continue
+                eski_sayac = 0
+
+                if url_key in hafiza["url_keys"]:
+                    continue
+                if benzer_haber_var_mi(baslik, hafiza):
+                    print(f"   🔁 Benzer haber atlandı: {baslik[:50]}", flush=True)
+                    hafiza["url_keys"].add(url_key)
+                    continue
+
+                cop_mu, sebep = reklam_veya_cop_mu(baslik, "", article_url)
+                if cop_mu:
+                    print(f"   🚫 Filtrelendi ({sebep}): {baslik[:50]}", flush=True)
+                    continue
+
+                thumb_img = item.select_one("div.kanews-post-thumb img")
+                thumb_url = safe_url(thumb_img["src"], "https://istifmaterialhandling.com") if (thumb_img and thumb_img.get("src")) else ""
+
+                detay = parse_istif_mh_detail(article_url, baslik, thumb_url, list_date)
+                if not detay:
+                    continue
+                if detay.get("skip_old"):
+                    eski_sayac += 1
+                    if eski_sayac >= 3:
+                        print(f"[⏹] {detay.get('year')} yılına ulaşıldı; tarama durduruldu.", flush=True)
+                        return eklenen
+                    continue
+
+                cop_mu_detay, sebep_detay = reklam_veya_cop_mu(detay["baslik"], detay["tam_metin"], article_url)
+                if cop_mu_detay:
+                    print(f"   🚫 Detay filtrelendi ({sebep_detay}): {detay['baslik'][:50]}", flush=True)
+                    continue
+
+                ozet = akilli_sektorel_ozet_olustur(detay["baslik"], detay["tam_metin"], "İstif MH")
+
+                kayit = {
+                    "haber_basligi": detay["baslik"],
+                    "gorsel": [{"name": detay["uploaded_img_name"]}],
+                    "Haber": detay["tam_metin"],
+                    "haber_ozeti": ozet,
+                    "yayin_tarihi": detay["yayin_tarihi"],
+                    "portal": "İstif MH",
+                    "url": article_url,
+                }
+
+                if save_news_to_baserow(kayit, hafiza):
+                    eklenen += 1
+                    if TEST_MODU:
+                        print("[📍] TEST MODU: 1 örnek haber başarıyla doğrulandı ve eklendi.", flush=True)
+                        return eklenen
+
+        except Exception as e:
+            print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
+            break
+
+    return eklenen
+
+# ==========================================
 # MODÜLER SİTE KAYIT DEFTERİ
 # ==========================================
 SITES = {
     "forum_makina": scrape_forum_makina,
     "makina_market": scrape_makina_market,
+    "istif_mh": scrape_istif_mh,
 }
 
 def main():
