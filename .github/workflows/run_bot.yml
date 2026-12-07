@@ -8,11 +8,12 @@ on:
       hedef_site:
         description: 'Hangi site taransın?'
         required: true
-        default: 'forum_makina'
+        default: 'makina_market'
         type: choice
         options:
           - tumu
           - forum_makina
+          - makina_market
       mod:
         description: 'Tarama Modu (test = 1 örnek haber, tam = tüm 2026 arşivi)'
         required: true
