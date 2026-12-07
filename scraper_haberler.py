@@ -97,7 +97,8 @@ def parse_turkish_date(text, expected_year=None):
         return None
     s = re.sub(r"\s+", " ", str(text)).strip()
 
-    iso_m = re.search(r"\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b", s)
+    # ISO formatı (2026-11-23 veya 2026-11-23T14:44:43+00:00 dahil)
+    iso_m = re.search(r"(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", s)
     if iso_m:
         y = int(iso_m.group(1))
         if expected_year is None or y == expected_year:
@@ -250,9 +251,11 @@ def download_and_upload_image(img_url, referer_url=""):
             dl_headers["Referer"] = referer_url
 
         r = requests.get(target_url, headers=dl_headers, timeout=20)
+        # Referer engeli varsa Referer olmadan tekrar dene
         if r.status_code != 200 or len(r.content) < 1500:
-            if target_url.startswith("https://"):
-                r = requests.get(target_url.replace("https://", "http://", 1), headers=dl_headers, timeout=20)
+            r = requests.get(target_url, headers=HEADERS, timeout=20)
+        if (r.status_code != 200 or len(r.content) < 1500) and target_url.startswith("https://"):
+            r = requests.get(target_url.replace("https://", "http://", 1), headers=HEADERS, timeout=20)
         if r.status_code != 200 or len(r.content) < 1500:
             print(f"   ⚠️ Görsel indirilemedi (Kod {r.status_code}): {target_url}", flush=True)
             return None, None
@@ -725,7 +728,7 @@ def scrape_makina_market(hafiza):
     return eklenen
 
 # ==========================================
-# SİTE 3: İSTİF MATERIAL HANDLING (YENİ EKLENEN)
+# SİTE 3: İSTİF MATERIAL HANDLING
 # ==========================================
 def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_date):
     r = requests.get(article_url, headers=HEADERS, timeout=20)
@@ -736,18 +739,18 @@ def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_da
     soup = BeautifulSoup(r.content, "html.parser")
     article_box = soup.select_one("article.kanews-article") or soup
 
-    # 1. Başlık (<h1 class="kanews-article-title"><span class="kanews-article-title-inner">...)
     h1_el = article_box.select_one("h1.kanews-article-title .kanews-article-title-inner") or article_box.select_one("h1.kanews-article-title")
     baslik = re.sub(r"\s+", " ", h1_el.get_text(" ", strip=True)).strip() if h1_el else fallback_title
 
-    # 2. Kesin Yayın Tarihi (<time class="entry-date published updated" datetime="2026-11-23T14:44:43+00:00">23 Kasım 2026, 14:44</time>)
+    # Yayın Tarihi: Önce görünür metin ("23 Kasım 2026, 14:44"), yoksa datetime özniteliği
     yayin_tarihi = fallback_date
     time_el = article_box.select_one("time.entry-date") or article_box.select_one("span.posted-on time")
     if time_el:
-        raw_dt = (time_el.get("datetime") or time_el.get_text(" ", strip=True)).strip()
-        parsed_dt = parse_turkish_date(raw_dt)
-        if parsed_dt:
-            yayin_tarihi = parsed_dt
+        for cand in [time_el.get_text(" ", strip=True), time_el.get("datetime", "")]:
+            parsed_dt = parse_turkish_date(cand)
+            if parsed_dt:
+                yayin_tarihi = parsed_dt
+                break
 
     if not yayin_tarihi:
         print(f"   ⚠️ Gerçek yayın tarihi okunamadı, atlandı: {baslik[:50]}", flush=True)
@@ -757,11 +760,11 @@ def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_da
     if yil is None or yil < MIN_YIL:
         return {"skip_old": True, "year": yil}
 
-    # 3. Tam Kapak Görseli (<div class="kanews-article-thumbnail"><img src="...">)
+    # Tam Kapak Görseli
     img_url = ""
     thumb_el = article_box.select_one("div.kanews-article-thumbnail img")
     if thumb_el:
-        cand = (thumb_el.get("src") or thumb_el.get("data-src") or "").strip()
+        cand = (thumb_el.get("src") or thumb_el.get("data-src") or thumb_el.get("data-lazy-src") or "").strip()
         if is_valid_web_img(cand):
             img_url = safe_url(cand, "https://istifmaterialhandling.com")
 
@@ -773,7 +776,7 @@ def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_da
     if not img_url and fallback_img:
         img_url = safe_url(fallback_img, "https://istifmaterialhandling.com")
 
-    # 4. Ham Haber Metni (<div class="entry-content-inner">, içindeki #related-articles temizlenir)
+    # Ham Haber Metni
     content_inner = article_box.select_one("div.entry-content-inner") or article_box.select_one("div.entry-content")
     if not content_inner:
         print(f"   ⚠️ div.entry-content-inner bulunamadı: {article_url}", flush=True)
@@ -802,9 +805,12 @@ def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_da
         print(f"   ⚠️ Gövde metni eksik/çok kısa ({len(tam_metin)} krk), atlandı: {baslik[:50]}", flush=True)
         return None
 
-    uploaded_img_name, _ = download_and_upload_image(img_url, article_url)
+    uploaded_img_name, _ = download_and_upload_image(img_url, "")
+    if not uploaded_img_name and fallback_img and fallback_img != img_url:
+        uploaded_img_name, _ = download_and_upload_image(fallback_img, "")
+
     if not uploaded_img_name:
-        print(f"   ⚠️ Kapak görseli indirilemedi, kayıt atlandı: {baslik[:50]}", flush=True)
+        print(f"   ⚠️ Kapak görseli indirilemedi ({img_url}), kayıt atlandı: {baslik[:50]}", flush=True)
         return None
 
     print(f"   📅 Tarih okundu: {yayin_tarihi}", flush=True)
@@ -862,7 +868,6 @@ def scrape_istif_mh(hafiza):
                 article_url = safe_url(title_a["href"], "https://istifmaterialhandling.com")
                 url_key = normalize_url_key(article_url)
 
-                # Büyük kartlarda açık tarih varsa ön kontrol yap (küçük kartlarda "2 hafta önce" yazar, detaydan okunur)
                 list_date = parse_turkish_date(item.get_text(" ", strip=True))
                 list_year = extract_year(list_date) if list_date else None
 
@@ -877,7 +882,7 @@ def scrape_istif_mh(hafiza):
                 if url_key in hafiza["url_keys"]:
                     continue
                 if benzer_haber_var_mi(baslik, hafiza):
-                    print(f"   🔁 Benzer haber atlandı: {baslik[:50]}", flush=True)
+                    print(f"   🔁 Benzer haber atlandı (diğer sitede var): {baslik[:50]}", flush=True)
                     hafiza["url_keys"].add(url_key)
                     continue
 
