@@ -8,7 +8,7 @@ on:
       hedef_site:
         description: 'Hangi site taransın?'
         required: true
-        default: 'lht'
+        default: 'maden_ve_ocak'
         type: choice
         options:
           - tumu
@@ -17,6 +17,7 @@ on:
           - istif_mh
           - formen_dergisi
           - lht
+          - maden_ve_ocak
       mod:
         description: 'Tarama Modu (test = 1 örnek haber, tam = tüm 2026 arşivi)'
         required: true
