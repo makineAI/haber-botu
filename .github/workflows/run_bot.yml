@@ -1,33 +1,58 @@
-name: MAI Sektorel Haber Botu
+name: Sektor Haberleri Scraper
 
 on:
-  workflow_dispatch: # İstediğin an manuel başlatmak için
   schedule:
-    - cron: '0 8 * * *' # Her gün Türkiye saatiyle 11:00'de çalışır (UTC 08:00)
-
-concurrency:
-  group: mai-sektorel-haber-botu
-  cancel-in-progress: false
+    - cron: '0 6 * * *' # Her gün Türkiye saatiyle 09:00 (UTC 06:00)
+  workflow_dispatch:
+    inputs:
+      hedef_site:
+        description: 'Hangi site taransın?'
+        required: true
+        default: 'forum_makina'
+        type: choice
+        options:
+          - tumu
+          - forum_makina
+      baslangic_sayfa:
+        description: 'Başlangıç Sayfası (Örn: 1)'
+        required: true
+        default: '1'
+        type: string
+      bitis_sayfa:
+        description: 'Bitiş Sayfası (Örn: 1 veya 10)'
+        required: true
+        default: '1'
+        type: string
+      mod:
+        description: 'Tarama Modu (test = 1 örnek haber, tam = seçilen aralık)'
+        required: true
+        default: 'test'
+        type: choice
+        options:
+          - test
+          - tam
 
 jobs:
-  build:
+  run-haber-scraper:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
     steps:
-      - name: Depoyu Kopyala
+      - name: Kodu Cek
         uses: actions/checkout@v4
 
-      - name: Python Kurulumu
+      - name: Python Kur
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Kutuphaneleri Yukle
+      - name: Paketleri Kur
         run: |
-          python -m pip install --upgrade pip
           pip install requests beautifulsoup4 python-dotenv
 
-      - name: Botu Calistir
+      - name: Haber Botunu Calistir
         env:
           BASEROW_TOKEN: ${{ secrets.BASEROW_TOKEN }}
-        run: python bot.py
+          HEDEF_SITE: ${{ github.event_name == 'schedule' && 'tumu' || inputs.hedef_site }}
+          BASLANGIC_SAYFA: ${{ github.event_name == 'schedule' && '1' || inputs.baslangic_sayfa }}
+          BITIS_SAYFA: ${{ github.event_name == 'schedule' && '2' || inputs.bitis_sayfa }}
+          TARAMA_MODU: ${{ github.event_name == 'schedule' && 'tam' || inputs.mod }}
+        run: python -u scraper_haberler.py
