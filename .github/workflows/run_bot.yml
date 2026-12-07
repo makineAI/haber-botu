@@ -2,13 +2,13 @@ name: Sektor Haberleri Scraper
 
 on:
   schedule:
-    - cron: '0 6 * * *' # Her gün Türkiye saatiyle 09:00 (UTC 06:00)
+    - cron: '0 7 * * 1-5' # Hafta içi Pazartesi-Cuma Türkiye saatiyle 10:00 (UTC 07:00)
   workflow_dispatch:
     inputs:
       hedef_site:
         description: 'Hangi site taransın?'
         required: true
-        default: 'maden_ve_ocak'
+        default: 'tumu'
         type: choice
         options:
           - tumu
@@ -19,11 +19,12 @@ on:
           - lht
           - maden_ve_ocak
       mod:
-        description: 'Tarama Modu (test = 1 örnek haber, tam = tüm 2026 arşivi)'
+        description: 'Tarama Modu (gunluk = sadece ilk 2 sayfa, test = 1 örnek, tam = tüm arşiv)'
         required: true
-        default: 'test'
+        default: 'gunluk'
         type: choice
         options:
+          - gunluk
           - test
           - tam
 
@@ -47,5 +48,5 @@ jobs:
         env:
           BASEROW_TOKEN: ${{ secrets.BASEROW_TOKEN }}
           HEDEF_SITE: ${{ github.event_name == 'schedule' && 'tumu' || inputs.hedef_site }}
-          TARAMA_MODU: ${{ github.event_name == 'schedule' && 'tam' || inputs.mod }}
+          TARAMA_MODU: ${{ github.event_name == 'schedule' && 'gunluk' || inputs.mod }}
         run: python -u scraper_haberler.py
