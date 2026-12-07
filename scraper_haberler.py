@@ -26,10 +26,19 @@ BASEROW_TOKEN = (os.environ.get("BASEROW_TOKEN") or "").strip()
 BASEROW_TABLE_ID = "1197624"
 MIN_YIL = 2026                # 2026 ve sonrası (2027 dahil) alınır, 2025 ve öncesi otomatik durur
 MAX_GUVENLIK_SAYFA = 150      # Tam taramada güvenlik sınırı
+GUNLUK_MAX_SAYFA = 2          # Hafta içi sabah 10:00 kontrolünde yalnızca ilk 2 sayfa taranır
 
-HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "maden_ve_ocak").strip().lower()
-TARAMA_MODU = (os.environ.get("TARAMA_MODU") or "test").strip().lower()
+HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "tumu").strip().lower()
+TARAMA_MODU = (os.environ.get("TARAMA_MODU") or "gunluk").strip().lower()
 TEST_MODU = (TARAMA_MODU == "test")
+GUNLUK_MOD = (TARAMA_MODU == "gunluk")
+
+def get_max_pages():
+    if TEST_MODU:
+        return 1
+    if GUNLUK_MOD:
+        return GUNLUK_MAX_SAYFA
+    return MAX_GUVENLIK_SAYFA
 
 if not BASEROW_TOKEN:
     print("❌ HATA: BASEROW_TOKEN bulunamadı!", flush=True)
@@ -366,7 +375,7 @@ def is_valid_web_img(src):
     return not any(k in low for k in yasakli)
 
 # ==========================================
-# SİTE 1: FORUM MAKİNA (DOĞRULANMIŞ)
+# SİTE 1: FORUM MAKİNA
 # ==========================================
 def parse_forum_makina_detail(article_url, fallback_title, fallback_img, expected_year):
     r = safe_get(article_url)
@@ -467,7 +476,7 @@ def scrape_forum_makina(hafiza):
     eklenen = 0
     base_host = "https://www.forummakina.com.tr"
     onceki_sayfa_imzasi = None
-    max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
+    max_sayfa = get_max_pages()
 
     for page in range(1, max_sayfa + 1):
         list_url = f"{base_host}/tr/haberler" if page == 1 else f"{base_host}/tr/haberler?Page={page}"
@@ -572,12 +581,10 @@ def scrape_forum_makina(hafiza):
             print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
             break
 
-    if TEST_MODU and eklenen == 0:
-        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı.", flush=True)
     return eklenen
 
 # ==========================================
-# SİTE 2: MAKİNA MARKET (DOĞRULANMIŞ)
+# SİTE 2: MAKİNA MARKET
 # ==========================================
 def parse_makina_market_detail(article_url, fallback_title, fallback_img, fallback_date):
     r = safe_get(article_url)
@@ -669,7 +676,7 @@ def scrape_makina_market(hafiza):
     eklenen = 0
     base_url = "https://makina-market.com.tr/category/haberler/"
     onceki_sayfa_imzasi = None
-    max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
+    max_sayfa = get_max_pages()
 
     for page in range(1, max_sayfa + 1):
         list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
@@ -774,12 +781,10 @@ def scrape_makina_market(hafiza):
             print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
             break
 
-    if TEST_MODU and eklenen == 0:
-        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı.", flush=True)
     return eklenen
 
 # ==========================================
-# SİTE 3: İSTİF MATERIAL HANDLING (KÜMÜLATİF 2025 KESİCİLİ)
+# SİTE 3: İSTİF MATERIAL HANDLING
 # ==========================================
 def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_date):
     r = safe_get(article_url)
@@ -878,7 +883,7 @@ def scrape_istif_mh(hafiza):
     eklenen = 0
     base_url = "https://istifmaterialhandling.com/category/haber/"
     onceki_sayfa_imzasi = None
-    max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
+    max_sayfa = get_max_pages()
     kumulatif_eski_sayac = 0
 
     for page in range(1, max_sayfa + 1):
@@ -989,12 +994,10 @@ def scrape_istif_mh(hafiza):
             print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
             break
 
-    if TEST_MODU and eklenen == 0:
-        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı.", flush=True)
     return eklenen
 
 # ==========================================
-# SİTE 4: FORMEN DERGİSİ (DOĞRULANMIŞ)
+# SİTE 4: FORMEN DERGİSİ
 # ==========================================
 def parse_formen_dergisi_detail(article_url, fallback_title, fallback_img, fallback_date):
     r = safe_get(article_url)
@@ -1097,7 +1100,7 @@ def scrape_formen_dergisi(hafiza):
     eklenen = 0
     base_url = "https://formendergisi.com/haber/"
     onceki_sayfa_imzasi = None
-    max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
+    max_sayfa = get_max_pages()
 
     for page in range(1, max_sayfa + 1):
         list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
@@ -1216,12 +1219,10 @@ def scrape_formen_dergisi(hafiza):
             print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
             break
 
-    if TEST_MODU and eklenen == 0:
-        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı.", flush=True)
     return eklenen
 
 # ==========================================
-# SİTE 5 & 6: APA YAYINCILIK ORTAK MOTOR (LHT + MADEN VE OCAK)
+# SİTE 5 & 6: APA YAYINCILIK (LHT + MADEN VE OCAK)
 # ==========================================
 def parse_apa_newsplus_detail(article_url, fallback_title, fallback_img, fallback_date, host_root, category_url):
     apa_headers = {**HEADERS, "Referer": category_url}
@@ -1390,7 +1391,7 @@ def scrape_apa_newsplus_site(hafiza, base_url, host_root, portal_name):
     )
     eklenen = 0
     onceki_sayfa_imzasi = None
-    max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
+    max_sayfa = get_max_pages()
     apa_headers = {**HEADERS, "Referer": host_root}
 
     for page in range(1, max_sayfa + 1):
@@ -1502,8 +1503,6 @@ def scrape_apa_newsplus_site(hafiza, base_url, host_root, portal_name):
                 eklenen += scrape_apa_newsplus_from_rss(hafiza, base_url, host_root, portal_name)
             break
 
-    if TEST_MODU and eklenen == 0:
-        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı.", flush=True)
     return eklenen
 
 def scrape_lht(hafiza):
