@@ -518,7 +518,7 @@ def scrape_forum_makina(hafiza):
             break
 
     if TEST_MODU and eklenen == 0:
-        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı (mevcutlar zaten kayıtlı veya filtrelendi).", flush=True)
+        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı.", flush=True)
     return eklenen
 
 # ==========================================
@@ -732,7 +732,7 @@ def scrape_makina_market(hafiza):
     return eklenen
 
 # ==========================================
-# SİTE 3: İSTİF MATERIAL HANDLING
+# SİTE 3: İSTİF MATERIAL HANDLING (GÜNCEL HTML'E GÖRE)
 # ==========================================
 def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_date):
     r = requests.get(article_url, headers=HEADERS, timeout=20)
@@ -743,9 +743,11 @@ def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_da
     soup = BeautifulSoup(r.content, "html.parser")
     article_box = soup.select_one("article.kanews-article") or soup
 
+    # 1. Başlık (<h1 class="kanews-article-title"><span class="kanews-article-title-inner">...)
     h1_el = article_box.select_one("h1.kanews-article-title .kanews-article-title-inner") or article_box.select_one("h1.kanews-article-title")
     baslik = re.sub(r"\s+", " ", h1_el.get_text(" ", strip=True)).strip() if h1_el else fallback_title
 
+    # 2. Yayın Tarihi (<time class="entry-date published updated" datetime="2026-11-23T14:44:43+00:00">23 Kasım 2026, 14:44</time>)
     yayin_tarihi = fallback_date
     time_el = article_box.select_one("time.entry-date") or article_box.select_one("span.posted-on time")
     if time_el:
@@ -764,6 +766,7 @@ def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_da
         print(f"   ⏭️ Eski tarihli haber ({yayin_tarihi}): {baslik[:45]}", flush=True)
         return {"skip_old": True, "year": yil}
 
+    # 3. Tam Kapak Görseli (<div class="kanews-article-thumbnail"><img src="...">)
     img_url = ""
     thumb_el = article_box.select_one("div.kanews-article-thumbnail img")
     if thumb_el:
@@ -779,12 +782,13 @@ def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_da
     if not img_url and fallback_img:
         img_url = safe_url(fallback_img, "https://istifmaterialhandling.com")
 
+    # 4. Ham Haber Metni (<div class="entry-content-inner">, <aside id="related-articles"> ve <div id="newsletter"> hariç)
     content_inner = article_box.select_one("div.entry-content-inner") or article_box.select_one("div.entry-content")
     if not content_inner:
         print(f"   ⚠️ div.entry-content-inner bulunamadı: {article_url}", flush=True)
         return None
 
-    for junk in content_inner.select("#related-articles, #newsletter, script, style, iframe, figure, .kanews-popup"):
+    for junk in content_inner.select("#related-articles, aside.kanews-related-inline, #newsletter, .kanews-newsletter-box, script, style, iframe, figure, .kanews-popup"):
         junk.decompose()
 
     paragraflar = []
@@ -844,7 +848,6 @@ def scrape_istif_mh(hafiza):
                 break
 
             soup = BeautifulSoup(r.content, "html.parser")
-            # Doğrudan "Yeni Haberler" ana liste konteynerini seç
             list_container = soup.select_one("div.row[kanews-data-load-more]") or soup.select_one("div.kanews-posts-style-3 div.row")
             if not list_container:
                 print("[-] Haber listesi bloğu bulunamadı.", flush=True)
@@ -855,8 +858,8 @@ def scrape_istif_mh(hafiza):
             if not items:
                 break
 
-            ilk_a = items[0].select_one("h3.kanews-post-headline a[href]")
-            sayfa_imzasi = normalize_url_key(ilk_a["href"]) if ilk_a else ""
+            ilk_link = items[0].select_one("a.kanews-post-href[href]") or items[0].select_one("h3.kanews-post-headline a[href]")
+            sayfa_imzasi = normalize_url_key(ilk_link["href"]) if ilk_link else ""
             if sayfa_imzasi and sayfa_imzasi == onceki_sayfa_imzasi:
                 print("[⏹] Son sayfaya ulaşıldı; tarama sonlandırıldı.", flush=True)
                 break
@@ -864,13 +867,22 @@ def scrape_istif_mh(hafiza):
 
             eski_sayac = 0
             for item in items:
-                title_a = item.select_one("h3.kanews-post-headline a[href]")
-                if not title_a:
+                # Link kartın üzerindeki <a class="kanews-post-href" href="..."> etiketinde
+                link_a = item.select_one("a.kanews-post-href[href]") or item.select_one("h3.kanews-post-headline a[href]")
+                if not link_a:
                     continue
-
-                baslik = re.sub(r"\s+", " ", title_a.get_text(" ", strip=True)).strip()
-                article_url = safe_url(title_a["href"], "https://istifmaterialhandling.com")
+                article_url = safe_url(link_a["href"], "https://istifmaterialhandling.com")
                 url_key = normalize_url_key(article_url)
+
+                # Başlık <h3 class="kanews-post-headline"><span>...</span></h3> içinde (yoksa aria-label'da)
+                headline_el = item.select_one("h3.kanews-post-headline")
+                baslik = (
+                    re.sub(r"\s+", " ", headline_el.get_text(" ", strip=True)).strip()
+                    if headline_el
+                    else (link_a.get("aria-label") or "").strip()
+                )
+                if not baslik:
+                    continue
 
                 list_date = parse_turkish_date(item.get_text(" ", strip=True))
                 list_year = extract_year(list_date) if list_date else None
