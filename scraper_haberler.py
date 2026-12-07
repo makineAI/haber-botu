@@ -21,7 +21,7 @@ if hasattr(sys.stdout, "reconfigure"):
 BASEROW_TOKEN = (os.environ.get("BASEROW_TOKEN") or "").strip()
 BASEROW_TABLE_ID = "1197624"
 MIN_YIL = 2026                # 2026 ve sonrası (2027 dahil) alınır, 2025 ve öncesi otomatik durur
-MAX_GUVENLIK_SAYFA = 150      # Sonsuz döngüye karşı güvenlik sınırı
+MAX_GUVENLIK_SAYFA = 150      # Tam taramada güvenlik sınırı
 
 HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "istif_mh").strip().lower()
 TARAMA_MODU = (os.environ.get("TARAMA_MODU") or "test").strip().lower()
@@ -97,7 +97,6 @@ def parse_turkish_date(text, expected_year=None):
         return None
     s = re.sub(r"\s+", " ", str(text)).strip()
 
-    # ISO formatı (2026-11-23 veya 2026-11-23T14:44:43+00:00 dahil)
     iso_m = re.search(r"(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", s)
     if iso_m:
         y = int(iso_m.group(1))
@@ -251,7 +250,6 @@ def download_and_upload_image(img_url, referer_url=""):
             dl_headers["Referer"] = referer_url
 
         r = requests.get(target_url, headers=dl_headers, timeout=20)
-        # Referer engeli varsa Referer olmadan tekrar dene
         if r.status_code != 200 or len(r.content) < 1500:
             r = requests.get(target_url, headers=HEADERS, timeout=20)
         if (r.status_code != 200 or len(r.content) < 1500) and target_url.startswith("https://"):
@@ -415,8 +413,9 @@ def scrape_forum_makina(hafiza):
     eklenen = 0
     base_host = "https://www.forummakina.com.tr"
     onceki_sayfa_imzasi = None
+    max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
 
-    for page in range(1, MAX_GUVENLIK_SAYFA + 1):
+    for page in range(1, max_sayfa + 1):
         list_url = f"{base_host}/tr/haberler" if page == 1 else f"{base_host}/tr/haberler?Page={page}"
         print(f"\n[*] Sayfa {page} taranıyor: {list_url}", flush=True)
 
@@ -518,6 +517,8 @@ def scrape_forum_makina(hafiza):
             print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
             break
 
+    if TEST_MODU and eklenen == 0:
+        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı (mevcutlar zaten kayıtlı veya filtrelendi).", flush=True)
     return eklenen
 
 # ==========================================
@@ -622,8 +623,9 @@ def scrape_makina_market(hafiza):
     eklenen = 0
     base_url = "https://makina-market.com.tr/category/haberler/"
     onceki_sayfa_imzasi = None
+    max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
 
-    for page in range(1, MAX_GUVENLIK_SAYFA + 1):
+    for page in range(1, max_sayfa + 1):
         list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
         print(f"\n[*] Sayfa {page} taranıyor: {list_url}", flush=True)
 
@@ -725,6 +727,8 @@ def scrape_makina_market(hafiza):
             print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
             break
 
+    if TEST_MODU and eklenen == 0:
+        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı.", flush=True)
     return eklenen
 
 # ==========================================
@@ -742,7 +746,6 @@ def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_da
     h1_el = article_box.select_one("h1.kanews-article-title .kanews-article-title-inner") or article_box.select_one("h1.kanews-article-title")
     baslik = re.sub(r"\s+", " ", h1_el.get_text(" ", strip=True)).strip() if h1_el else fallback_title
 
-    # Yayın Tarihi: Önce görünür metin ("23 Kasım 2026, 14:44"), yoksa datetime özniteliği
     yayin_tarihi = fallback_date
     time_el = article_box.select_one("time.entry-date") or article_box.select_one("span.posted-on time")
     if time_el:
@@ -758,9 +761,9 @@ def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_da
 
     yil = extract_year(yayin_tarihi)
     if yil is None or yil < MIN_YIL:
+        print(f"   ⏭️ Eski tarihli haber ({yayin_tarihi}): {baslik[:45]}", flush=True)
         return {"skip_old": True, "year": yil}
 
-    # Tam Kapak Görseli
     img_url = ""
     thumb_el = article_box.select_one("div.kanews-article-thumbnail img")
     if thumb_el:
@@ -776,7 +779,6 @@ def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_da
     if not img_url and fallback_img:
         img_url = safe_url(fallback_img, "https://istifmaterialhandling.com")
 
-    # Ham Haber Metni
     content_inner = article_box.select_one("div.entry-content-inner") or article_box.select_one("div.entry-content")
     if not content_inner:
         print(f"   ⚠️ div.entry-content-inner bulunamadı: {article_url}", flush=True)
@@ -829,8 +831,9 @@ def scrape_istif_mh(hafiza):
     eklenen = 0
     base_url = "https://istifmaterialhandling.com/category/haber/"
     onceki_sayfa_imzasi = None
+    max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
 
-    for page in range(1, MAX_GUVENLIK_SAYFA + 1):
+    for page in range(1, max_sayfa + 1):
         list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
         print(f"\n[*] Sayfa {page} taranıyor: {list_url}", flush=True)
 
@@ -841,7 +844,8 @@ def scrape_istif_mh(hafiza):
                 break
 
             soup = BeautifulSoup(r.content, "html.parser")
-            list_container = soup.select_one("div[kanews-data-load-more]") or soup.select_one("div.kanews-posts-style-3")
+            # Doğrudan "Yeni Haberler" ana liste konteynerini seç
+            list_container = soup.select_one("div.row[kanews-data-load-more]") or soup.select_one("div.kanews-posts-style-3 div.row")
             if not list_container:
                 print("[-] Haber listesi bloğu bulunamadı.", flush=True)
                 break
@@ -873,6 +877,7 @@ def scrape_istif_mh(hafiza):
 
                 if list_year is not None and list_year < MIN_YIL:
                     eski_sayac += 1
+                    print(f"   ⏭️ Eski tarihli kart ({list_date}): {baslik[:45]}", flush=True)
                     if eski_sayac >= 3:
                         print(f"[⏹] {list_year} yılına ulaşıldı; tüm {MIN_YIL}+ haberleri tamamlandı.", flush=True)
                         return eklenen
@@ -880,6 +885,7 @@ def scrape_istif_mh(hafiza):
                 eski_sayac = 0
 
                 if url_key in hafiza["url_keys"]:
+                    print(f"   ⏭️ Zaten kayıtlı (URL): {baslik[:45]}", flush=True)
                     continue
                 if benzer_haber_var_mi(baslik, hafiza):
                     print(f"   🔁 Benzer haber atlandı (diğer sitede var): {baslik[:50]}", flush=True)
@@ -931,6 +937,8 @@ def scrape_istif_mh(hafiza):
             print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
             break
 
+    if TEST_MODU and eklenen == 0:
+        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı.", flush=True)
     return eklenen
 
 # ==========================================
