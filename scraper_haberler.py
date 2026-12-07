@@ -25,7 +25,7 @@ BASEROW_TABLE_ID = "1197624"
 MIN_YIL = 2026                # 2026 ve sonrası (2027 dahil) alınır, 2025 ve öncesi otomatik durur
 MAX_GUVENLIK_SAYFA = 150      # Tam taramada güvenlik sınırı
 
-HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "formen_dergisi").strip().lower()
+HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "lht").strip().lower()
 TARAMA_MODU = (os.environ.get("TARAMA_MODU") or "test").strip().lower()
 TEST_MODU = (TARAMA_MODU == "test")
 
@@ -345,6 +345,15 @@ def save_news_to_baserow(fields, hafiza):
         print(f"   ❌ Baserow kayıt hatası ({res.status_code}): {res.text[:220]}", flush=True)
         return False
 
+def is_valid_web_img(src):
+    if not src:
+        return False
+    low = src.lower().strip()
+    if low.startswith(("data:", "blob:")):
+        return False
+    yasakli = ["logo", "icon", "avatar", "sprite", "placeholder", "1x1"]
+    return not any(k in low for k in yasakli)
+
 # ==========================================
 # SİTE 1: FORUM MAKİNA (DOĞRULANMIŞ)
 # ==========================================
@@ -559,15 +568,6 @@ def scrape_forum_makina(hafiza):
 # ==========================================
 # SİTE 2: MAKİNA MARKET (DOĞRULANMIŞ)
 # ==========================================
-def is_valid_web_img(src):
-    if not src:
-        return False
-    low = src.lower().strip()
-    if low.startswith(("data:", "blob:")):
-        return False
-    yasakli = ["logo", "icon", "avatar", "sprite", "placeholder", "1x1"]
-    return not any(k in low for k in yasakli)
-
 def parse_makina_market_detail(article_url, fallback_title, fallback_img, fallback_date):
     r = safe_get(article_url)
     if r.status_code != 200:
@@ -768,7 +768,7 @@ def scrape_makina_market(hafiza):
     return eklenen
 
 # ==========================================
-# SİTE 3: İSTİF MATERIAL HANDLING (DOĞRULANMIŞ)
+# SİTE 3: İSTİF MATERIAL HANDLING (KÜMÜLATİF 2025 KESİCİLİ)
 # ==========================================
 def parse_istif_mh_detail(article_url, fallback_title, fallback_img, fallback_date):
     r = safe_get(article_url)
@@ -868,6 +868,7 @@ def scrape_istif_mh(hafiza):
     base_url = "https://istifmaterialhandling.com/category/haber/"
     onceki_sayfa_imzasi = None
     max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
+    kumulatif_eski_sayac = 0  # 2026 haberi görünce sıfırlanmaz; 5 adet 2025 görünce taramayı keser
 
     for page in range(1, max_sayfa + 1):
         list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
@@ -897,7 +898,6 @@ def scrape_istif_mh(hafiza):
                 break
             onceki_sayfa_imzasi = sayfa_imzasi
 
-            eski_sayac = 0
             for item in items:
                 link_a = item.select_one("a.kanews-post-href[href]") or item.select_one("h3.kanews-post-headline a[href]")
                 if not link_a:
@@ -918,13 +918,12 @@ def scrape_istif_mh(hafiza):
                 list_year = extract_year(list_date) if list_date else None
 
                 if list_year is not None and list_year < MIN_YIL:
-                    eski_sayac += 1
-                    print(f"   ⏭️ Eski tarihli kart ({list_date}): {baslik[:45]}", flush=True)
-                    if eski_sayac >= 3:
-                        print(f"[⏹] {list_year} yılına ulaşıldı; tüm {MIN_YIL}+ haberleri tamamlandı.", flush=True)
+                    kumulatif_eski_sayac += 1
+                    print(f"   ⏭️ Eski tarihli kart ({list_date}) [{kumulatif_eski_sayac}/5]: {baslik[:45]}", flush=True)
+                    if kumulatif_eski_sayac >= 5:
+                        print(f"[⏹] {list_year} arşivine girildi; tüm {MIN_YIL}+ haberleri tamamlandı.", flush=True)
                         return eklenen
                     continue
-                eski_sayac = 0
 
                 if url_key in hafiza["url_keys"]:
                     continue
@@ -945,9 +944,9 @@ def scrape_istif_mh(hafiza):
                 if not detay:
                     continue
                 if detay.get("skip_old"):
-                    eski_sayac += 1
-                    if eski_sayac >= 3:
-                        print(f"[⏹] {detay.get('year')} yılına ulaşıldı; tarama durduruldu.", flush=True)
+                    kumulatif_eski_sayac += 1
+                    if kumulatif_eski_sayac >= 5:
+                        print(f"[⏹] {detay.get('year')} arşivine girildi; tarama durduruldu.", flush=True)
                         return eklenen
                     continue
 
@@ -984,7 +983,7 @@ def scrape_istif_mh(hafiza):
     return eklenen
 
 # ==========================================
-# SİTE 4: FORMEN DERGİSİ
+# SİTE 4: FORMEN DERGİSİ (DOĞRULANMIŞ)
 # ==========================================
 def parse_formen_dergisi_detail(article_url, fallback_title, fallback_img, fallback_date):
     r = safe_get(article_url)
@@ -1211,6 +1210,221 @@ def scrape_formen_dergisi(hafiza):
     return eklenen
 
 # ==========================================
+# SİTE 5: LHT (YENİ EKLENEN)
+# ==========================================
+def parse_lht_detail(article_url, fallback_title, fallback_img, fallback_date):
+    r = safe_get(article_url)
+    if r.status_code != 200:
+        print(f"   ⚠️ Detay sayfası açılamadı (Kod {r.status_code}): {article_url}", flush=True)
+        return None
+
+    soup = BeautifulSoup(r.content, "html.parser")
+    article_box = soup.select_one("article.main-article") or soup
+
+    # 1. Başlık (<h1 itemprop="headline mainEntityOfPage" class="entry-title">)
+    h1_el = article_box.select_one("h1.entry-title")
+    baslik = re.sub(r"\s+", " ", h1_el.get_text(" ", strip=True)).strip() if h1_el else fallback_title
+
+    # 2. Yayın Tarihi (<time itemprop="datePublished" class="entry-date" datetime="2026-12-04T11:29:36+03:00">4 Aralık 2026...)
+    yayin_tarihi = fallback_date
+    time_el = article_box.select_one("time.entry-date") or article_box.select_one("span.posted-on time")
+    if time_el:
+        for cand in [time_el.get("datetime", ""), time_el.get_text(" ", strip=True)]:
+            parsed_dt = parse_turkish_date(cand)
+            if parsed_dt:
+                yayin_tarihi = parsed_dt
+                break
+
+    if not yayin_tarihi:
+        print(f"   ⚠️ Gerçek yayın tarihi okunamadı, atlandı: {baslik[:50]}", flush=True)
+        return None
+
+    yil = extract_year(yayin_tarihi)
+    if yil is None or yil < MIN_YIL:
+        print(f"   ⏭️ Eski tarihli haber ({yayin_tarihi}): {baslik[:45]}", flush=True)
+        return {"skip_old": True, "year": yil}
+
+    # 3. Tam Kapak Görseli (<div class="single-post-thumb"><img src="...">)
+    img_url = ""
+    thumb_el = article_box.select_one("div.single-post-thumb img")
+    if thumb_el:
+        cand = (thumb_el.get("src") or thumb_el.get("data-src") or "").strip()
+        if is_valid_web_img(cand):
+            img_url = safe_url(cand, "https://www.lht.com.tr")
+
+    if not img_url:
+        og_img = soup.find("meta", property="og:image")
+        if og_img and og_img.get("content") and is_valid_web_img(og_img["content"]):
+            img_url = safe_url(og_img["content"], "https://www.lht.com.tr")
+
+    if not img_url and fallback_img:
+        img_url = safe_url(fallback_img, "https://www.lht.com.tr")
+
+    # 4. Ham Haber Metni (<div class="entry-content articlebody">)
+    content_body = article_box.select_one("div.entry-content.articlebody") or article_box.select_one("div.entry-content")
+    if not content_body:
+        print(f"   ⚠️ div.entry-content.articlebody bulunamadı: {article_url}", flush=True)
+        return None
+
+    for junk in content_body.select("figure, .wp-caption, script, style, iframe"):
+        junk.decompose()
+
+    paragraflar = []
+    seen = set()
+    for tag in content_body.find_all(["p", "h2", "h3", "h4", "li"]):
+        links = tag.find_all("a", href=True)
+        txt = re.sub(r"\s+", " ", tag.get_text(" ", strip=True)).strip()
+        if not txt or len(txt) < 10:
+            continue
+        if links:
+            link_len = sum(len(a.get_text(strip=True)) for a in links)
+            if len(txt) > 0 and (link_len / len(txt)) >= 0.75:
+                continue
+        if txt not in seen:
+            seen.add(txt)
+            paragraflar.append(txt)
+
+    tam_metin = "\n\n".join(paragraflar)
+    if len(tam_metin) < 150:
+        print(f"   ⚠️ Gövde metni eksik/çok kısa ({len(tam_metin)} krk), atlandı: {baslik[:50]}", flush=True)
+        return None
+
+    uploaded_img_name, _ = download_and_upload_image(img_url, article_url)
+    if not uploaded_img_name and fallback_img and fallback_img != img_url:
+        uploaded_img_name, _ = download_and_upload_image(fallback_img, article_url)
+
+    if not uploaded_img_name:
+        print(f"   ⚠️ Kapak görseli indirilemedi ({img_url}), kayıt atlandı: {baslik[:50]}", flush=True)
+        return None
+
+    print(f"   📅 Tarih okundu: {yayin_tarihi}", flush=True)
+    return {
+        "baslik": baslik,
+        "tam_metin": tam_metin,
+        "uploaded_img_name": uploaded_img_name,
+        "yayin_tarihi": yayin_tarihi,
+    }
+
+def scrape_lht(hafiza):
+    print(
+        f"\n=== [LHT] {MIN_YIL}+ Otomatik Tarama | Mod: {TARAMA_MODU.upper()} ===",
+        flush=True,
+    )
+    eklenen = 0
+    base_url = "https://www.lht.com.tr/kategori/haber/"
+    onceki_sayfa_imzasi = None
+    max_sayfa = 1 if TEST_MODU else MAX_GUVENLIK_SAYFA
+
+    for page in range(1, max_sayfa + 1):
+        list_url = base_url if page == 1 else urljoin(base_url, f"page/{page}/")
+        print(f"\n[*] Sayfa {page} taranıyor: {list_url}", flush=True)
+
+        try:
+            r = safe_get(list_url)
+            if r.status_code != 200:
+                print(f"[-] Liste sayfası erişim kodu: {r.status_code} (Arşiv sonu)", flush=True)
+                break
+
+            soup = BeautifulSoup(r.content, "html.parser")
+            content_area = soup.select_one("div#content") or soup
+            articles = content_area.select("article.entry-list")
+            print(f"[+] Sayfa {page}: {len(articles)} haber kartı bulundu.", flush=True)
+            if not articles:
+                break
+
+            ilk_a = articles[0].select_one("h2.entry-title a[href]")
+            sayfa_imzasi = normalize_url_key(ilk_a["href"]) if ilk_a else ""
+            if sayfa_imzasi and sayfa_imzasi == onceki_sayfa_imzasi:
+                print("[⏹] Son sayfaya ulaşıldı; tarama sonlandırıldı.", flush=True)
+                break
+            onceki_sayfa_imzasi = sayfa_imzasi
+
+            eski_sayac = 0
+            for art in articles:
+                title_a = art.select_one("h2.entry-title a[href]")
+                if not title_a:
+                    continue
+
+                baslik = re.sub(r"\s+", " ", title_a.get_text(" ", strip=True)).strip()
+                article_url = safe_url(title_a["href"], "https://www.lht.com.tr")
+                url_key = normalize_url_key(article_url)
+
+                time_el = art.select_one("time.entry-date")
+                list_date = None
+                if time_el:
+                    for cand in [time_el.get("datetime", ""), time_el.get_text(" ", strip=True)]:
+                        list_date = parse_turkish_date(cand)
+                        if list_date:
+                            break
+                list_year = extract_year(list_date) if list_date else None
+
+                if list_year is not None and list_year < MIN_YIL:
+                    eski_sayac += 1
+                    print(f"   ⏭️ Eski tarihli kart ({list_date}): {baslik[:45]}", flush=True)
+                    if eski_sayac >= 3:
+                        print(f"[⏹] {list_year} yılına ulaşıldı; tüm {MIN_YIL}+ haberleri tamamlandı.", flush=True)
+                        return eklenen
+                    continue
+                eski_sayac = 0
+
+                if url_key in hafiza["url_keys"]:
+                    continue
+                if benzer_haber_var_mi(baslik, hafiza):
+                    print(f"   🔁 Benzer haber atlandı (diğer sitede var): {baslik[:50]}", flush=True)
+                    hafiza["url_keys"].add(url_key)
+                    continue
+
+                cop_mu, sebep = reklam_veya_cop_mu(baslik, "", article_url)
+                if cop_mu:
+                    print(f"   🚫 Filtrelendi ({sebep}): {baslik[:50]}", flush=True)
+                    continue
+
+                thumb_img = art.select_one("div.post-thumb img")
+                thumb_url = safe_url(thumb_img["src"], "https://www.lht.com.tr") if (thumb_img and thumb_img.get("src")) else ""
+
+                detay = parse_lht_detail(article_url, baslik, thumb_url, list_date)
+                if not detay:
+                    continue
+                if detay.get("skip_old"):
+                    eski_sayac += 1
+                    if eski_sayac >= 3:
+                        print(f"[⏹] {detay.get('year')} yılına ulaşıldı; tarama durduruldu.", flush=True)
+                        return eklenen
+                    continue
+
+                cop_mu_detay, sebep_detay = reklam_veya_cop_mu(detay["baslik"], detay["tam_metin"], article_url)
+                if cop_mu_detay:
+                    print(f"   🚫 Detay filtrelendi ({sebep_detay}): {detay['baslik'][:50]}", flush=True)
+                    continue
+
+                ozet = akilli_sektorel_ozet_olustur(detay["baslik"], detay["tam_metin"], "LHT")
+
+                kayit = {
+                    "haber_basligi": detay["baslik"],
+                    "gorsel": [{"name": detay["uploaded_img_name"]}],
+                    "Haber": detay["tam_metin"],
+                    "haber_ozeti": ozet,
+                    "yayin_tarihi": detay["yayin_tarihi"],
+                    "portal": "LHT",
+                    "url": article_url,
+                }
+
+                if save_news_to_baserow(kayit, hafiza):
+                    eklenen += 1
+                    if TEST_MODU:
+                        print("[📍] TEST MODU: 1 örnek haber başarıyla doğrulandı ve eklendi.", flush=True)
+                        return eklenen
+
+            time.sleep(0.5)
+        except Exception as e:
+            print(f"   ⚠️ Sayfa {page} hatası: {e}", flush=True)
+            break
+
+    if TEST_MODU and eklenen == 0:
+        print("[📍] TEST MODU: 1. sayfada eklenecek yeni kayıt bulunamadı.", flush=True)
+    return eklenen
+
+# ==========================================
 # MODÜLER SİTE KAYIT DEFTERİ
 # ==========================================
 SITES = {
@@ -1218,6 +1432,7 @@ SITES = {
     "makina_market": scrape_makina_market,
     "istif_mh": scrape_istif_mh,
     "formen_dergisi": scrape_formen_dergisi,
+    "lht": scrape_lht,
 }
 
 def main():
