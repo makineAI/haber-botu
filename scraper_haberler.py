@@ -33,7 +33,6 @@ if not BASEROW_TOKEN:
     sys.exit(1)
 
 BASEROW_ROWS_API = "https://api.baserow.io/api/database/rows/table"
-BASEROW_FIELDS_API = "https://api.baserow.io/api/database/fields/table"
 BASEROW_UPLOAD_API = "https://api.baserow.io/api/user-files/upload-file/"
 
 HEADERS = {
@@ -123,7 +122,7 @@ def parse_turkish_date(text, expected_year=None):
     return None
 
 # ==========================================
-# REKLAM, KOPYA & KATEGORİ MOTORU
+# REKLAM, KOPYA & ÖZET MOTORU
 # ==========================================
 def reklam_veya_cop_mu(baslik, tam_metin="", link=""):
     b_low = (baslik or "").lower()
@@ -164,78 +163,6 @@ def benzer_haber_var_mi(baslik, hafiza):
             if min_len >= 4 and (kesisim / min_len) >= 0.80:
                 return True
     return False
-
-def get_baserow_kategori_map():
-    """Baserow'daki kategori seçeneklerinin birebir harf duyarlı adlarını okur."""
-    kat_map = {}
-    try:
-        res = requests.get(
-            f"{BASEROW_FIELDS_API}/{BASEROW_TABLE_ID}/",
-            headers={"Authorization": f"Token {BASEROW_TOKEN}"},
-            timeout=15,
-        )
-        if res.status_code == 200:
-            for field in res.json():
-                if field.get("name") == "kategori":
-                    for opt in field.get("select_options", []):
-                        val = opt.get("value", "").strip()
-                        if val:
-                            kat_map[val.lower()] = val
-    except Exception:
-        pass
-    return kat_map
-
-def kategori_belirle(baslik, tam_metin, kat_map=None):
-    b_low = (baslik or "").lower()
-    m_low = (tam_metin or "").lower()
-
-    kurallar = {
-        "İstif Makineleri": [
-            "forklift", "istif", "transpalet", "reach truck", "iç lojistik",
-            "intralojistik", "depo", "antrepo", "elleçleme", "linde", "jungheinrich",
-            "still", "toyota material", "hasel", "raf sistemi"
-        ],
-        "İş Makineleri": [
-            "ekskavatör", "yükleyici", "loder", "greyder", "dozer", "silindir",
-            "platform", "personel yükseltici", "vinç", "kırıcı", "jeneratör",
-            "hidromek", "volvo ce", "caterpillar", "borusan cat", "bobcat",
-            "genie", "skyjack", "jcb", "komatsu", "hitachi", "develon", "sany",
-            "xcmg", "zoomlion", "liugong", "makine kontrol", "filo"
-        ],
-        "Fuar & Etkinlik": [
-            "fuar", "bauma", "komatek", "conexpo", "logitrans", "konferans",
-            "zirve", "etkinlik", "sponsor", "data center istanbul", "sempozyum", "kongre"
-        ],
-        "İnşaat & Şantiye": [
-            "şantiye", "inşaat", "beton", "maden", "ocak", "hafriyat",
-            "altyapı", "tünel", "köprü", "baraj", "santral", "ges", "res", "yol"
-        ],
-        "Fabrika & Yatırım": [
-            "fabrika", "üretim tesisi", "osb", "organize sanayi", "satın al",
-            "bünyesine kat", "iş ortaklığı", "distribütör", "yatırım", "kapasite artış"
-        ],
-        "Finans & Pazar": [
-            "vergi", "anti-damping", "gümrük", "ihracat", "ithalat", "leasing",
-            "finansman", "kredi", "enflasyon", "pazar payı", "satış adedi", "ticaret önlemleri"
-        ],
-    }
-
-    puanlar = {}
-    for kat, kelimeler in kurallar.items():
-        puan = 0
-        for k in kelimeler:
-            if k in b_low:
-                puan += 5
-            if k in m_low:
-                puan += 2
-        puanlar[kat] = puan
-
-    en_iyi_kat = max(puanlar, key=puanlar.get)
-    secilen = en_iyi_kat if puanlar[en_iyi_kat] >= 4 else "Genel Sektörel"
-
-    if kat_map and secilen.lower() in kat_map:
-        return kat_map[secilen.lower()]
-    return secilen
 
 def akilli_sektorel_ozet_olustur(baslik, tam_metin, portal):
     temiz_metin = re.sub(r"\s+", " ", tam_metin).strip()
@@ -289,7 +216,7 @@ def akilli_sektorel_ozet_olustur(baslik, tam_metin, portal):
 # BASEROW HAFIZA, GÖRSEL & KAYIT
 # ==========================================
 def get_existing_hafiza():
-    hafiza = {"url_keys": set(), "titles": [], "kat_map": get_baserow_kategori_map()}
+    hafiza = {"url_keys": set(), "titles": []}
     next_url = f"{BASEROW_ROWS_API}/{BASEROW_TABLE_ID}/?user_field_names=true&size=200"
     headers = {"Authorization": f"Token {BASEROW_TOKEN}"}
     try:
@@ -374,8 +301,8 @@ def save_news_to_baserow(fields, hafiza):
         hafiza["url_keys"].add(url_key)
         hafiza["titles"].append((normalize_title(baslik), tokenize(baslik)))
         print(
-            f"   ✅ Eklendi [{fields['portal']}] [{fields['kategori']}] "
-            f"[Tarih: {fields['yayin_tarihi']}] [Metin: {len(fields['Haber'])} krk]: {baslik[:55]}...",
+            f"   ✅ Eklendi [{fields['portal']}] [Tarih: {fields['yayin_tarihi']}] "
+            f"[Metin: {len(fields['Haber'])} krk]: {baslik[:55]}...",
             flush=True,
         )
         time.sleep(0.4)
@@ -559,7 +486,6 @@ def scrape_forum_makina(hafiza):
                     print(f"   🚫 Detay filtrelendi ({sebep_detay}): {detay['baslik'][:50]}", flush=True)
                     continue
 
-                kategori = kategori_belirle(detay["baslik"], detay["tam_metin"], hafiza.get("kat_map"))
                 ozet = akilli_sektorel_ozet_olustur(detay["baslik"], detay["tam_metin"], "Forum Makina")
 
                 kayit = {
@@ -569,7 +495,6 @@ def scrape_forum_makina(hafiza):
                     "haber_ozeti": ozet,
                     "yayin_tarihi": detay["yayin_tarihi"],
                     "portal": "Forum Makina",
-                    "kategori": kategori,
                     "url": article_url,
                 }
 
