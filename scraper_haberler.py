@@ -20,11 +20,10 @@ if hasattr(sys.stdout, "reconfigure"):
 # ==========================================
 BASEROW_TOKEN = (os.environ.get("BASEROW_TOKEN") or "").strip()
 BASEROW_TABLE_ID = "1197624"
-MIN_YIL = 2026  # 2026 ve sonrası (2027 dahil) alınır, 2025 ve öncesi otomatik durur
+MIN_YIL = 2026                # 2026 ve sonrası (2027 dahil) alınır, 2025 ve öncesi otomatik durur
+MAX_GUVENLIK_SAYFA = 150      # Sonsuz döngüye karşı güvenlik sınırı
 
 HEDEF_SITE = (os.environ.get("HEDEF_SITE") or "forum_makina").strip().lower()
-BASLANGIC_SAYFA = max(1, int(os.environ.get("BASLANGIC_SAYFA") or "1"))
-BITIS_SAYFA = max(BASLANGIC_SAYFA, int(os.environ.get("BITIS_SAYFA") or "1"))
 TARAMA_MODU = (os.environ.get("TARAMA_MODU") or "test").strip().lower()
 TEST_MODU = (TARAMA_MODU == "test")
 
@@ -407,13 +406,14 @@ def parse_forum_makina_detail(article_url, fallback_title, fallback_img, expecte
 
 def scrape_forum_makina(hafiza):
     print(
-        f"\n=== [FORUM MAKİNA] Sayfa {BASLANGIC_SAYFA} - {BITIS_SAYFA} | Mod: {TARAMA_MODU.upper()} ===",
+        f"\n=== [FORUM MAKİNA] {MIN_YIL}+ Otomatik Tarama | Mod: {TARAMA_MODU.upper()} ===",
         flush=True,
     )
     eklenen = 0
     base_host = "https://www.forummakina.com.tr"
+    onceki_sayfa_imzasi = None
 
-    for page in range(BASLANGIC_SAYFA, BITIS_SAYFA + 1):
+    for page in range(1, MAX_GUVENLIK_SAYFA + 1):
         list_url = f"{base_host}/tr/haberler" if page == 1 else f"{base_host}/tr/haberler?Page={page}"
         print(f"\n[*] Sayfa {page} taranıyor: {list_url}", flush=True)
 
@@ -434,6 +434,14 @@ def scrape_forum_makina(hafiza):
             if not items:
                 break
 
+            # Site son sayfadan sonra aynı sayfayı tekrar döndürürse durdur
+            ilk_link = items[0].select_one(".newsShort a[href]") or items[0].find("a", href=True)
+            sayfa_imzasi = normalize_url_key(ilk_link["href"]) if ilk_link else ""
+            if sayfa_imzasi and sayfa_imzasi == onceki_sayfa_imzasi:
+                print("[⏹] Son sayfaya ulaşıldı; tarama sonlandırıldı.", flush=True)
+                break
+            onceki_sayfa_imzasi = sayfa_imzasi
+
             eski_sayac = 0
             for item in items:
                 title_div = item.select_one(".newsShort .title")
@@ -451,7 +459,7 @@ def scrape_forum_makina(hafiza):
                 if list_year is not None and list_year < MIN_YIL:
                     eski_sayac += 1
                     if eski_sayac >= 3:
-                        print(f"[⏹] {list_year} yılına ulaşıldı; {MIN_YIL}+ taraması sonlandırıldı.", flush=True)
+                        print(f"[⏹] {list_year} yılına ulaşıldı; tüm {MIN_YIL}+ haberleri tamamlandı.", flush=True)
                         return eklenen
                     continue
                 eski_sayac = 0
@@ -519,8 +527,7 @@ SITES = {
 
 def main():
     print(
-        f"🚀 MAKİNEAI HABER BOTU BAŞLIYOR | Hedef: {HEDEF_SITE} | "
-        f"Sayfa: {BASLANGIC_SAYFA}-{BITIS_SAYFA} | Mod: {TARAMA_MODU.upper()}",
+        f"🚀 MAKİNEAI HABER BOTU BAŞLIYOR | Hedef: {HEDEF_SITE} | Mod: {TARAMA_MODU.upper()}",
         flush=True,
     )
     hafiza = get_existing_hafiza()
